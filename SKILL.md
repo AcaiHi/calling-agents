@@ -1,9 +1,9 @@
 ---
 name: calling-agents
-description: 以非互動模式呼叫其他 coding agent CLI，包含 Claude Code（claude -p / --print）與 OpenAI Codex（codex exec），用於單次指令、獨立第二意見、程式碼審查、診斷、結構化輸出、resume 接續，或在腳本中呼叫。使用者提到 hello claude、hello codex、hello agent、claude -p、codex exec、問 codex、叫 codex 看看、非互動呼叫時載入。每次實際執行前須先取得使用者明確同意。
+description: 以非互動模式呼叫其他 coding agent CLI，包含 Antigravity (`agy -p`)、Claude Code (`claude -p` / `--print`) 與 OpenAI Codex (`codex exec`)，用於單次指令、獨立第二意見、程式碼審查、診斷、結構化輸出、resume 接續，或在腳本中呼叫。使用者提到 hello claude、hello codex、hello agy、hello agent、agy -p、claude -p、codex exec、問 agy、叫 codex 看看、非互動呼叫時載入。每次實際執行前須先取得使用者明確同意。
 ---
 
-# calling-agents（claude -p / codex exec）
+# calling-agents（agy -p / claude -p / codex exec）
 
 ## 使用前規範
 
@@ -15,6 +15,9 @@ description: 以非互動模式呼叫其他 coding agent CLI，包含 Claude Cod
 6. 未指定模型時使用預設模型；要指定模型前先問使用者。
 
 ## 內容導覽
+
+Antigravity / Gemini CLI（`agy -p`）：
+- [reference/agy/usage.md](reference/agy/usage.md)：語法、選項、結構化輸出（`--json-schema`）、`AGY_ERROR` 錯誤處理。
 
 Claude Code（`claude -p`）：
 - [reference/claude/usage.md](reference/claude/usage.md)：語法、選項、適用範圍與風險。
