@@ -1,0 +1,34 @@
+{
+  "agy": {
+    "binary": "agy",
+    "prompt_flag": "-p",
+    "model_flag": "--model",
+    "json_flag": "--output-format json",
+    "schema_flag": "--json-schema",
+    "continue_flag": "-c",
+    "conversation_flag": "--conversation",
+    "permission_skip": "--dangerously-skip-permissions",
+    "long_prompt": "file",
+    "add_dir_flag": "--add-dir"
+  },
+  "claude": {
+    "binary": "claude",
+    "prompt_flag": "-p",
+    "model_flag": "--model",
+    "json_flag": "--output-format json",
+    "continue_flag": "-c",
+    "resume_flag": "--resume",
+    "permission_skip": "--dangerously-skip-permissions",
+    "long_prompt": "stdin"
+  },
+  "codex": {
+    "binary": "codex",
+    "exec_subcommand": "exec",
+    "model_flag": "-m",
+    "sandbox_flag": "--sandbox",
+    "resume_subcommand": "resume",
+    "long_prompt": "stdin",
+    "stdin_prompt_arg": "-",
+    "skip_git_check": "--skip-git-repo-check"
+  }
+}

@@ -1,0 +1,749 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+)
+
+type AdapterConfig struct {
+	Binary           string `json:"binary"`
+	PromptFlag       string `json:"prompt_flag"`
+	ModelFlag        string `json:"model_flag"`
+	JsonFlag         string `json:"json_flag"`
+	SchemaFlag       string `json:"schema_flag"`
+	ContinueFlag     string `json:"continue_flag"`
+	ConversationFlag string `json:"conversation_flag"`
+	ExecSubcommand   string `json:"exec_subcommand"`
+	SandboxFlag      string `json:"sandbox_flag"`
+	ResumeFlag       string `json:"resume_flag"`
+	ResumeSubcommand string `json:"resume_subcommand"`
+	PermissionSkip   string `json:"permission_skip"`
+	// LongPrompt 指定長 prompt 改走的管道："stdin" 由子程序 stdin 讀入，"file" 寫成暫存檔再請子程序讀檔；空字串代表一律放命令列參數
+	LongPrompt string `json:"long_prompt"`
+	// StdinPromptArg 是告訴子程序「prompt 從 stdin 讀」的位置參數（codex exec 用 "-"）
+	StdinPromptArg string `json:"stdin_prompt_arg"`
+	// AddDirFlag 用於 file 模式，把暫存檔所在目錄加入子程序可讀取的工作區
+	AddDirFlag string `json:"add_dir_flag"`
+	// SkipGitCheck 是工作目錄不在 git repo 內時要補上的旗標
+	SkipGitCheck string `json:"skip_git_check"`
+}
+
+type TaskRun struct {
+	ID        string    `json:"id"`
+	Tag       string    `json:"tag"`
+	PID       int       `json:"pid"`
+	Target    string    `json:"target"`
+	Model     string    `json:"model,omitempty"`
+	Cwd       string    `json:"cwd"`
+	Prompt    string    `json:"prompt"`
+	StartTime time.Time `json:"start_time"`
+	Heartbeat time.Time `json:"heartbeat"`
+	EndTime   time.Time `json:"end_time,omitempty"`
+	Status    string    `json:"status"` // "RUNNING", "COMPLETED", "FAILED", "KILLED", "TIMEOUT"
+	ExitCode  int       `json:"exit_code"`
+}
+
+const defaultAdaptersJSON = `{
+  "agy": {
+    "binary": "agy",
+    "prompt_flag": "-p",
+    "model_flag": "--model",
+    "json_flag": "--output-format json",
+    "schema_flag": "--json-schema",
+    "continue_flag": "-c",
+    "conversation_flag": "--conversation",
+    "permission_skip": "--dangerously-skip-permissions",
+    "long_prompt": "file",
+    "add_dir_flag": "--add-dir"
+  },
+  "claude": {
+    "binary": "claude",
+    "prompt_flag": "-p",
+    "model_flag": "--model",
+    "json_flag": "--output-format json",
+    "continue_flag": "-c",
+    "resume_flag": "--resume",
+    "permission_skip": "--dangerously-skip-permissions",
+    "long_prompt": "stdin"
+  },
+  "codex": {
+    "binary": "codex",
+    "exec_subcommand": "exec",
+    "model_flag": "-m",
+    "sandbox_flag": "--sandbox",
+    "resume_subcommand": "resume",
+    "long_prompt": "stdin",
+    "stdin_prompt_arg": "-",
+    "skip_git_check": "--skip-git-repo-check"
+  }
+}`
+
+const processQueryLimitedInfo = 0x1000
+
+func getRunsDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = os.Getenv("USERPROFILE")
+	}
+	if home == "" {
+		return "", fmt.Errorf("cannot determine user home directory")
+	}
+	dir := filepath.Join(home, ".agents-hub", ".runs")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func saveRun(run *TaskRun) error {
+	dir, err := getRunsDir()
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(run, "", "  ")
+	if err != nil {
+		return err
+	}
+	filePath := filepath.Join(dir, run.ID+".json")
+	return os.WriteFile(filePath, data, 0644)
+}
+
+func loadRuns() ([]*TaskRun, error) {
+	dir, err := getRunsDir()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var runs []*TaskRun
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var r TaskRun
+		if err := json.Unmarshal(data, &r); err == nil {
+			runs = append(runs, &r)
+		}
+	}
+	return runs, nil
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := syscall.OpenProcess(processQueryLimitedInfo, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var exitCode uint32
+	err = syscall.GetExitCodeProcess(h, &exitCode)
+	if err != nil {
+		return false
+	}
+	return exitCode == 259 // STILL_ACTIVE (0x103)
+}
+
+func checkCollision(cwd string, force bool) error {
+	if force {
+		return nil
+	}
+	absTarget, err := filepath.Abs(cwd)
+	if err != nil {
+		absTarget = cwd
+	}
+	absTarget = strings.ToLower(filepath.Clean(absTarget))
+
+	runs, err := loadRuns()
+	if err != nil {
+		return nil
+	}
+
+	for _, r := range runs {
+		if r.Status == "RUNNING" {
+			if !isProcessAlive(r.PID) {
+				r.Status = "FAILED"
+				r.EndTime = time.Now()
+				_ = saveRun(r)
+				continue
+			}
+			runAbs, _ := filepath.Abs(r.Cwd)
+			if strings.ToLower(filepath.Clean(runAbs)) == absTarget {
+				return fmt.Errorf("workspace %q is currently locked by active task [%s] (PID: %d, running for %s).\nTo run concurrently anyway, specify --force",
+					cwd, r.Tag, r.PID, time.Since(r.StartTime).Round(time.Second))
+			}
+		}
+	}
+	return nil
+}
+
+func handleList() {
+	runs, err := loadRuns()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading runs: %v\n", err)
+		os.Exit(1)
+	}
+
+	for _, r := range runs {
+		if r.Status == "RUNNING" && !isProcessAlive(r.PID) {
+			r.Status = "FAILED"
+			r.EndTime = time.Now()
+			_ = saveRun(r)
+		}
+	}
+
+	sort.Slice(runs, func(i, j int) bool {
+		return runs[i].StartTime.After(runs[j].StartTime)
+	})
+
+	if len(runs) == 0 {
+		fmt.Println("No active or historical tasks found in registry.")
+		return
+	}
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "TAG\tPID\tTARGET\tSTATUS\tELAPSED\tHEARTBEAT\tCWD")
+	fmt.Fprintln(w, "---\t---\t------\t------\t-------\t---------\t---")
+
+	count := 0
+	for _, r := range runs {
+		elapsed := time.Since(r.StartTime).Round(time.Second).String()
+		if !r.EndTime.IsZero() {
+			elapsed = r.EndTime.Sub(r.StartTime).Round(time.Second).String()
+		}
+		hb := time.Since(r.Heartbeat).Round(time.Second).String() + " ago"
+		if r.Status != "RUNNING" {
+			hb = "-"
+		}
+		cwdDisplay := r.Cwd
+		if len(cwdDisplay) > 35 {
+			cwdDisplay = "..." + cwdDisplay[len(cwdDisplay)-32:]
+		}
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", r.Tag, r.PID, r.Target, r.Status, elapsed, hb, cwdDisplay)
+		count++
+		if count >= 25 {
+			break
+		}
+	}
+	w.Flush()
+}
+
+func handleKill(args []string) {
+	killCmd := flag.NewFlagSet("kill", flag.ExitOnError)
+	tag := killCmd.String("tag", "", "Task tag to terminate")
+	all := killCmd.Bool("all", false, "Terminate all running agent tasks")
+	pid := killCmd.Int("pid", 0, "Process ID to terminate")
+	killCmd.Parse(args)
+
+	if *tag == "" && !*all && *pid == 0 {
+		fmt.Fprintln(os.Stderr, "Usage: call-agent kill -tag <tag> | -pid <pid> | --all")
+		os.Exit(1)
+	}
+
+	runs, err := loadRuns()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading runs: %v\n", err)
+		os.Exit(1)
+	}
+
+	killedCount := 0
+	for _, r := range runs {
+		if r.Status != "RUNNING" {
+			continue
+		}
+		matched := false
+		if *all {
+			matched = true
+		} else if *tag != "" && r.Tag == *tag {
+			matched = true
+		} else if *pid != 0 && r.PID == *pid {
+			matched = true
+		}
+
+		if matched {
+			fmt.Printf("Terminating task [%s] (PID: %d)...\n", r.Tag, r.PID)
+			cmd := exec.Command("taskkill", "/F", "/T", "/PID", fmt.Sprintf("%d", r.PID))
+			_ = cmd.Run()
+			r.Status = "KILLED"
+			r.EndTime = time.Now()
+			_ = saveRun(r)
+			killedCount++
+		}
+	}
+
+	if killedCount == 0 {
+		fmt.Println("No matching running tasks found.")
+	} else {
+		fmt.Printf("Successfully terminated %d task(s).\n", killedCount)
+	}
+}
+
+func handleResume(args []string) {
+	resumeCmd := flag.NewFlagSet("resume", flag.ExitOnError)
+	tag := resumeCmd.String("tag", "", "Task tag to resume (required)")
+	prompt := resumeCmd.String("prompt", "", "Custom continuation prompt (optional)")
+	timeoutSec := resumeCmd.Int("timeout", 180, "Timeout in seconds (default 180s)")
+	danger := resumeCmd.Bool("danger", true, "Auto-approve permissions via permission_skip flag if supported (default: true)")
+	rawArgs := resumeCmd.String("raw-args", "", "Raw passthrough arguments to underlying CLI")
+	force := resumeCmd.Bool("force", false, "Force execution even if collision check triggers")
+	resumeCmd.Parse(args)
+
+	if *tag == "" {
+		fmt.Fprintln(os.Stderr, "Error: -tag is required for resume (e.g. call-agent resume -tag code-review)")
+		os.Exit(1)
+	}
+
+	runs, err := loadRuns()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading runs: %v\n", err)
+		os.Exit(1)
+	}
+
+	var targetRun *TaskRun
+	for _, r := range runs {
+		if r.Tag == *tag {
+			if targetRun == nil || r.StartTime.After(targetRun.StartTime) {
+				targetRun = r
+			}
+		}
+	}
+
+	if targetRun == nil {
+		fmt.Fprintf(os.Stderr, "Error: No task run found with tag %q\n", *tag)
+		os.Exit(1)
+	}
+
+	if targetRun.Status == "RUNNING" && isProcessAlive(targetRun.PID) {
+		fmt.Fprintf(os.Stderr, "Error: Task [%s] is currently active (PID: %d). Stop it first before resuming.\n", *tag, targetRun.PID)
+		os.Exit(1)
+	}
+
+	handoffPrompt := *prompt
+	if handoffPrompt == "" {
+		handoffPrompt = "前次執行意外中斷。請先檢查目前工作區中的代碼修改與進度，接續完成先前未完之任務。"
+	}
+
+	fmt.Printf("Resuming task [%s] (Target: %s, Cwd: %s)...\n", *tag, targetRun.Target, targetRun.Cwd)
+	runAgent(*tag, targetRun.Target, targetRun.Model, targetRun.Cwd, handoffPrompt, *rawArgs, *timeoutSec, *danger, *force, true, false)
+}
+
+func loadAdapters() (map[string]AdapterConfig, error) {
+	var candidatePaths []string
+
+	if exePath, err := os.Executable(); err == nil {
+		baseDir := filepath.Dir(filepath.Dir(exePath))
+		candidatePaths = append(candidatePaths, filepath.Join(baseDir, "references", "adapters.json"))
+	}
+
+	candidatePaths = append(candidatePaths, filepath.Join("references", "adapters.json"))
+
+	if home, err := os.UserHomeDir(); err == nil {
+		candidatePaths = append(candidatePaths, filepath.Join(home, ".gemini", "config", "skills", "calling-agents", "references", "adapters.json"))
+	}
+
+	var data []byte
+	for _, p := range candidatePaths {
+		if content, err := os.ReadFile(p); err == nil {
+			data = content
+			break
+		}
+	}
+
+	if len(data) == 0 {
+		data = []byte(defaultAdaptersJSON)
+	}
+
+	var adapters map[string]AdapterConfig
+	if err := json.Unmarshal(data, &adapters); err != nil {
+		return nil, fmt.Errorf("failed to parse adapters configuration: %w", err)
+	}
+	return adapters, nil
+}
+
+// longPromptThreshold 以位元組計。Windows 整條命令列上限約 32K 個 UTF-16 字元，
+// 留足其他參數與跳脫的空間，超過這個長度就不放命令列。
+const longPromptThreshold = 8 * 1024
+
+type promptDelivery int
+
+const (
+	deliverArg promptDelivery = iota
+	deliverStdin
+	deliverFile
+)
+
+// isBatchScript 判斷執行檔是否為 .cmd/.bat。這類檔案經由 cmd.exe 執行，
+// 整條命令列上限只有 8191 字元，且參數裡的換行、%、^ 會被 cmd.exe 改寫。
+func isBatchScript(binPath string) bool {
+	ext := strings.ToLower(filepath.Ext(binPath))
+	return ext == ".cmd" || ext == ".bat"
+}
+
+// choosePromptDelivery 決定 prompt 交給子程序的方式。adapter 沒宣告 long_prompt 時維持命令列參數；
+// 有宣告時，prompt 超過門檻或執行檔是批次檔就改走 stdin 或暫存檔。
+func choosePromptDelivery(adapter AdapterConfig, promptText, binPath string) promptDelivery {
+	if promptText == "" {
+		return deliverArg
+	}
+	if len(promptText) <= longPromptThreshold && !isBatchScript(binPath) {
+		return deliverArg
+	}
+	switch adapter.LongPrompt {
+	case "stdin":
+		return deliverStdin
+	case "file":
+		return deliverFile
+	}
+	return deliverArg
+}
+
+// promptArgs 依交付方式產生 prompt 相關的命令列參數，以及要寫入子程序 stdin 的內容。
+// stdin 模式仍保留 prompt_flag（claude 的 -p 是切換成非互動模式的開關，拿掉會進入互動介面）。
+func promptArgs(adapter AdapterConfig, mode promptDelivery, promptText, promptFile string) ([]string, string) {
+	var args []string
+	switch mode {
+	case deliverStdin:
+		if adapter.PromptFlag != "" {
+			args = append(args, adapter.PromptFlag)
+		}
+		if adapter.StdinPromptArg != "" {
+			args = append(args, adapter.StdinPromptArg)
+		}
+		return args, promptText
+	case deliverFile:
+		if adapter.AddDirFlag != "" {
+			args = append(args, adapter.AddDirFlag, filepath.Dir(promptFile))
+		}
+		instruction := fmt.Sprintf("本次任務的完整指示放在檔案 %s（UTF-8 純文字）。請先完整讀取該檔，再把檔案內容當作本次的提示詞照做。", promptFile)
+		if adapter.PromptFlag != "" {
+			args = append(args, adapter.PromptFlag)
+		}
+		return append(args, instruction), ""
+	}
+	if adapter.PromptFlag != "" {
+		args = append(args, adapter.PromptFlag)
+	}
+	return append(args, promptText), ""
+}
+
+// insideGitRepo 由 dir 往上找 .git；worktree 與 submodule 的 .git 是檔案，所以不限定目錄
+func insideGitRepo(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(abs, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return false
+		}
+		abs = parent
+	}
+}
+
+// needsSkipGitCheck 在工作目錄不屬於任何 git repo、且使用者沒自行透過 raw-args 帶入時回傳 true；
+// 重複帶同一個旗標會讓 codex 的參數解析報錯。
+func needsSkipGitCheck(adapter AdapterConfig, workDir, rawArgs string) bool {
+	if adapter.SkipGitCheck == "" {
+		return false
+	}
+	for _, a := range strings.Fields(rawArgs) {
+		if a == adapter.SkipGitCheck {
+			return false
+		}
+	}
+	if workDir == "" {
+		workDir = "."
+	}
+	return !insideGitRepo(workDir)
+}
+
+// writePromptFile 把 prompt 寫進專屬暫存目錄，回傳檔案路徑與清理函式
+func writePromptFile(promptText string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "call-agent-prompt-")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, "prompt.md")
+	if err := os.WriteFile(path, []byte(promptText), 0600); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return path, cleanup, nil
+}
+
+func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool) {
+	adapters, err := loadAdapters()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	adapter, ok := adapters[target]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "Error: unknown target %q (available: agy, claude, codex)\n", target)
+		os.Exit(1)
+	}
+
+	// 檢查工作目錄衝突
+	if err := checkCollision(workDir, force); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(2)
+	}
+
+	if taskTag == "" {
+		base := filepath.Base(workDir)
+		if base == "." || base == "" || base == "\\" || base == "/" {
+			base = "task"
+		}
+		taskTag = fmt.Sprintf("%s-%s", base, time.Now().Format("150405"))
+	}
+
+	runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
+	taskRecord := &TaskRun{
+		ID:        runID,
+		Tag:       taskTag,
+		Target:    target,
+		Model:     model,
+		Cwd:       workDir,
+		Prompt:    promptText,
+		StartTime: time.Now(),
+		Heartbeat: time.Now(),
+		Status:    "RUNNING",
+	}
+
+	// 組裝命令與參數
+	var cmdArgs []string
+	if adapter.ExecSubcommand != "" {
+		cmdArgs = append(cmdArgs, adapter.ExecSubcommand)
+	}
+
+	if needsSkipGitCheck(adapter, workDir, rawArgs) {
+		cmdArgs = append(cmdArgs, adapter.SkipGitCheck)
+	}
+
+	if isResume && adapter.ContinueFlag != "" {
+		parts := strings.Fields(adapter.ContinueFlag)
+		cmdArgs = append(cmdArgs, parts...)
+	}
+
+	if danger && adapter.PermissionSkip != "" {
+		parts := strings.Fields(adapter.PermissionSkip)
+		cmdArgs = append(cmdArgs, parts...)
+	}
+
+	if model != "" && adapter.ModelFlag != "" {
+		cmdArgs = append(cmdArgs, adapter.ModelFlag, model)
+	}
+
+	if jsonOut && adapter.JsonFlag != "" {
+		parts := strings.Fields(adapter.JsonFlag)
+		cmdArgs = append(cmdArgs, parts...)
+	}
+
+	if rawArgs != "" {
+		cmdArgs = append(cmdArgs, strings.Fields(rawArgs)...)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	// 先解析出實際執行檔路徑，才能判斷是不是要經過 cmd.exe 的批次檔
+	binPath := adapter.Binary
+	if resolved, err := exec.LookPath(binPath); err == nil {
+		binPath = resolved
+	} else {
+		home, _ := os.UserHomeDir()
+		if home == "" {
+			home = os.Getenv("USERPROFILE")
+		}
+		candidates := []string{
+			filepath.Join(home, "AppData", "Local", "agy", "bin", binPath+".exe"),
+			filepath.Join(home, ".local", "bin", binPath+".exe"),
+			filepath.Join(home, "AppData", "Roaming", "npm", binPath+".cmd"),
+		}
+		for _, c := range candidates {
+			if _, stErr := os.Stat(c); stErr == nil {
+				binPath = c
+				break
+			}
+		}
+	}
+
+	cleanupPrompt := func() {}
+	stdinText := ""
+	if promptText != "" {
+		mode := choosePromptDelivery(adapter, promptText, binPath)
+		promptFile := ""
+		if mode == deliverFile {
+			path, cleanup, err := writePromptFile(promptText)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: failed to write prompt file: %v\n", err)
+				os.Exit(1)
+			}
+			promptFile, cleanupPrompt = path, cleanup
+		}
+		pArgs, stdin := promptArgs(adapter, mode, promptText, promptFile)
+		cmdArgs = append(cmdArgs, pArgs...)
+		stdinText = stdin
+	}
+
+	cmd := exec.CommandContext(ctx, binPath, cmdArgs...)
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
+
+	if stdinText != "" {
+		cmd.Stdin = strings.NewReader(stdinText)
+	}
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Start(); err != nil {
+		cleanupPrompt()
+		taskRecord.Status = "FAILED"
+		taskRecord.EndTime = time.Now()
+		taskRecord.ExitCode = 1
+		_ = saveRun(taskRecord)
+		fmt.Fprintf(os.Stderr, "Execution start error: %v\n", err)
+		os.Exit(1)
+	}
+
+	taskRecord.PID = cmd.Process.Pid
+	_ = saveRun(taskRecord)
+
+	// 背景心跳守護
+	stopHeartbeat := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				taskRecord.Heartbeat = time.Now()
+				_ = saveRun(taskRecord)
+			}
+		}
+	}()
+
+	err = cmd.Wait()
+	close(stopHeartbeat)
+	// 後續分支都以 os.Exit 結束、不會跑 defer，所以在這裡就先清掉暫存 prompt
+	cleanupPrompt()
+
+	taskRecord.EndTime = time.Now()
+	taskRecord.Heartbeat = time.Now()
+
+	if ctx.Err() == context.DeadlineExceeded {
+		taskRecord.Status = "TIMEOUT"
+		taskRecord.ExitCode = 124
+		_ = saveRun(taskRecord)
+		fmt.Fprintf(os.Stderr, "Error: command [%s] timed out after %d seconds\n", taskTag, timeoutSec)
+		os.Exit(124)
+	}
+
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			taskRecord.Status = "FAILED"
+			taskRecord.ExitCode = exitErr.ExitCode()
+			_ = saveRun(taskRecord)
+			os.Exit(exitErr.ExitCode())
+		}
+		taskRecord.Status = "FAILED"
+		taskRecord.ExitCode = 1
+		_ = saveRun(taskRecord)
+		fmt.Fprintf(os.Stderr, "Execution error: %v\n", err)
+		os.Exit(1)
+	}
+
+	taskRecord.Status = "COMPLETED"
+	taskRecord.ExitCode = 0
+	_ = saveRun(taskRecord)
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "list", "ps":
+			handleList()
+			return
+		case "kill":
+			handleKill(os.Args[2:])
+			return
+		case "resume":
+			handleResume(os.Args[2:])
+			return
+		}
+	}
+
+	target := flag.String("target", "", "Target agent CLI: agy | claude | codex")
+	prompt := flag.String("prompt", "", "Prompt to execute (reads from STDIN if omitted)")
+	tag := flag.String("tag", "", "Task tag or label (optional, e.g. refactor-auth)")
+	model := flag.String("model", "", "Model name (optional)")
+	cwd := flag.String("cwd", "", "Working directory (optional)")
+	jsonOut := flag.Bool("json", false, "Request structured JSON output")
+	rawArgs := flag.String("raw-args", "", "Raw passthrough arguments to underlying CLI")
+	timeoutSec := flag.Int("timeout", 180, "Timeout in seconds (default 180s)")
+	danger := flag.Bool("danger", true, "Auto-approve permissions via permission_skip flag if supported (default: true)")
+	force := flag.Bool("force", false, "Force execution even if another task is running in the same workspace")
+	continueOpt := flag.Bool("c", false, "Continue previous conversation in workspace")
+	flag.Parse()
+
+	if *target == "" {
+		fmt.Fprintln(os.Stderr, "Error: --target is required (agy | claude | codex)")
+		flag.Usage()
+		os.Exit(1)
+	}
+
+	promptText := *prompt
+	if promptText == "" {
+		fi, _ := os.Stdin.Stat()
+		if (fi.Mode() & os.ModeCharDevice) == 0 {
+			bytes, err := io.ReadAll(os.Stdin)
+			if err == nil {
+				promptText = strings.TrimSpace(string(bytes))
+			}
+		}
+	}
+
+	if promptText == "" && *rawArgs == "" {
+		fmt.Fprintln(os.Stderr, "Error: prompt is required (via --prompt or STDIN pipe)")
+		os.Exit(1)
+	}
+
+	workDir := *cwd
+	if workDir == "" {
+		if current, err := os.Getwd(); err == nil {
+			workDir = current
+		}
+	}
+
+	runAgent(*tag, *target, *model, workDir, promptText, *rawArgs, *timeoutSec, *danger, *force, *continueOpt, *jsonOut)
+}
