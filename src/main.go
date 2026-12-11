@@ -309,22 +309,36 @@ func checkCollision(cwd string, force bool) error {
 	return nil
 }
 
+// commandFactory 供整合測試注入模擬子行程，正式執行預設為 exec.CommandContext。
+var commandFactory = exec.CommandContext
+
+// heartbeatInterval 控制背景心跳週期（測試可調短以加速驗證）。
+var heartbeatInterval = 15 * time.Second
+
 // handlePrune 清理 history/ 超過保留上限的舊紀錄，並可選擇清理舊版扁平根目錄下的 *.json。
 func handlePrune(args []string) {
-	pruneCmd := flag.NewFlagSet("prune", flag.ExitOnError)
+	if err := runPrune(args, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runPrune(args []string, out io.Writer) error {
+	pruneCmd := flag.NewFlagSet("prune", flag.ContinueOnError)
+	pruneCmd.SetOutput(io.Discard)
 	keep := pruneCmd.Int("keep", defaultHistoryLimit, "Number of recent history records to keep")
 	legacy := pruneCmd.Bool("legacy", true, "Also remove legacy flat .runs/*.json files")
-	_ = pruneCmd.Parse(args)
+	if err := pruneCmd.Parse(args); err != nil {
+		return err
+	}
 
 	baseDir, _, historyDir, err := getRunsDirs()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error resolving runs dir: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("resolving runs dir: %w", err)
 	}
 	removedHist, err := pruneHistory(historyDir, *keep)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error pruning history: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("pruning history: %w", err)
 	}
 	removedLegacy := 0
 	if *legacy {
@@ -338,14 +352,21 @@ func handlePrune(args []string) {
 			}
 		}
 	}
-	fmt.Printf("Pruned %d history record(s) and %d legacy record(s) (kept up to %d).\n", removedHist, removedLegacy, *keep)
+	fmt.Fprintf(out, "Pruned %d history record(s) and %d legacy record(s) (kept up to %d).\n", removedHist, removedLegacy, *keep)
+	return nil
 }
 
 func handleList() {
-	runs, err := loadActiveRuns()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading active runs: %v\n", err)
+	if err := runList(os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading runs: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+func runList(out io.Writer) error {
+	runs, err := loadRuns()
+	if err != nil {
+		return err
 	}
 
 	for _, r := range runs {
@@ -361,11 +382,11 @@ func handleList() {
 	})
 
 	if len(runs) == 0 {
-		fmt.Println("No active or historical tasks found in registry.")
-		return
+		fmt.Fprintln(out, "No active or historical tasks found in registry.")
+		return nil
 	}
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "TAG\tPID\tTARGET\tSTATUS\tELAPSED\tHEARTBEAT\tCWD")
 	fmt.Fprintln(w, "---\t---\t------\t------\t-------\t---------\t---")
 
@@ -390,24 +411,33 @@ func handleList() {
 		}
 	}
 	w.Flush()
+	return nil
 }
 
 func handleKill(args []string) {
-	killCmd := flag.NewFlagSet("kill", flag.ExitOnError)
+	if err := runKill(args, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func runKill(args []string, out io.Writer) error {
+	killCmd := flag.NewFlagSet("kill", flag.ContinueOnError)
+	killCmd.SetOutput(io.Discard)
 	tag := killCmd.String("tag", "", "Task tag to terminate")
 	all := killCmd.Bool("all", false, "Terminate all running agent tasks")
 	pid := killCmd.Int("pid", 0, "Process ID to terminate")
-	killCmd.Parse(args)
+	if err := killCmd.Parse(args); err != nil {
+		return err
+	}
 
 	if *tag == "" && !*all && *pid == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: call-agent kill -tag <tag> | -pid <pid> | --all")
-		os.Exit(1)
+		return fmt.Errorf("Usage: call-agent kill -tag <tag> | -pid <pid> | --all")
 	}
 
 	runs, err := loadActiveRuns()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading active runs: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("Error loading active runs: %w", err)
 	}
 
 	killedCount := 0
@@ -425,7 +455,7 @@ func handleKill(args []string) {
 		}
 
 		if matched {
-			fmt.Printf("Terminating task [%s] (PID: %d)...\n", r.Tag, r.PID)
+			fmt.Fprintf(out, "Terminating task [%s] (PID: %d)...\n", r.Tag, r.PID)
 			_ = killProcessTree(r.PID)
 			r.Status = "KILLED"
 			r.EndTime = time.Now()
@@ -435,10 +465,40 @@ func handleKill(args []string) {
 	}
 
 	if killedCount == 0 {
-		fmt.Println("No matching running tasks found.")
+		fmt.Fprintln(out, "No matching running tasks found.")
 	} else {
-		fmt.Printf("Successfully terminated %d task(s).\n", killedCount)
+		fmt.Fprintf(out, "Successfully terminated %d task(s).\n", killedCount)
 	}
+	return nil
+}
+
+// resolveResumeTarget 在 active/ 與 history/ 註冊表中尋找指定 tag 的最新任務並確認其非執行中。
+func resolveResumeTarget(tag string) (*TaskRun, error) {
+	if tag == "" {
+		return nil, fmt.Errorf("Error: -tag is required for resume (e.g. call-agent resume -tag code-review)")
+	}
+	runs, err := loadRuns()
+	if err != nil {
+		return nil, fmt.Errorf("Error loading runs: %w", err)
+	}
+
+	var targetRun *TaskRun
+	for _, r := range runs {
+		if r.Tag == tag {
+			if targetRun == nil || r.StartTime.After(targetRun.StartTime) {
+				targetRun = r
+			}
+		}
+	}
+
+	if targetRun == nil {
+		return nil, fmt.Errorf("Error: No task run found with tag %q", tag)
+	}
+
+	if targetRun.Status == "RUNNING" && isProcessAlive(targetRun.PID) {
+		return nil, fmt.Errorf("Error: Task [%s] is currently active (PID: %d). Stop it first before resuming.", tag, targetRun.PID)
+	}
+	return targetRun, nil
 }
 
 func handleResume(args []string) {
@@ -451,33 +511,9 @@ func handleResume(args []string) {
 	force := resumeCmd.Bool("force", false, "Force execution even if collision check triggers")
 	resumeCmd.Parse(args)
 
-	if *tag == "" {
-		fmt.Fprintln(os.Stderr, "Error: -tag is required for resume (e.g. call-agent resume -tag code-review)")
-		os.Exit(1)
-	}
-
-	runs, err := loadActiveRuns()
+	targetRun, err := resolveResumeTarget(*tag)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading active runs: %v\n", err)
-		os.Exit(1)
-	}
-
-	var targetRun *TaskRun
-	for _, r := range runs {
-		if r.Tag == *tag {
-			if targetRun == nil || r.StartTime.After(targetRun.StartTime) {
-				targetRun = r
-			}
-		}
-	}
-
-	if targetRun == nil {
-		fmt.Fprintf(os.Stderr, "Error: No task run found with tag %q\n", *tag)
-		os.Exit(1)
-	}
-
-	if targetRun.Status == "RUNNING" && isProcessAlive(targetRun.PID) {
-		fmt.Fprintf(os.Stderr, "Error: Task [%s] is currently active (PID: %d). Stop it first before resuming.\n", *tag, targetRun.PID)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
@@ -739,23 +775,52 @@ func makeRunContext(parent context.Context, timeoutSec int) (context.Context, co
 	return context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
 }
 
+// resolveBinaryPath 透過 PATH 或常見本機安裝路徑解析目標 CLI 執行檔。
+func resolveBinaryPath(binary string) string {
+	if resolved, err := exec.LookPath(binary); err == nil {
+		return resolved
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home = os.Getenv("USERPROFILE")
+	}
+	candidates := []string{
+		filepath.Join(home, "AppData", "Local", "agy", "bin", binary+".exe"),
+		filepath.Join(home, ".local", "bin", binary+".exe"),
+		filepath.Join(home, "AppData", "Roaming", "npm", binary+".cmd"),
+	}
+	for _, c := range candidates {
+		if _, stErr := os.Stat(c); stErr == nil {
+			return c
+		}
+	}
+	return binary
+}
+
 func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool) {
+	exitCode, err := executeAgent(taskTag, target, model, workDir, promptText, rawArgs, timeoutSec, danger, force, isResume, jsonOut, os.Stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
+
+func executeAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool, stdout, stderr io.Writer) (int, error) {
 	adapters, err := loadAdapters()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return 1, fmt.Errorf("Error: %w", err)
 	}
 
 	adapter, ok := adapters[target]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "Error: unknown target %q (available: agy, claude, codex)\n", target)
-		os.Exit(1)
+		return 1, fmt.Errorf("Error: unknown target %q (available: agy, claude, codex)", target)
 	}
 
 	// 檢查工作目錄衝突
 	if err := checkCollision(workDir, force); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(2)
+		return 2, fmt.Errorf("Error: %w", err)
 	}
 
 	if taskTag == "" {
@@ -787,26 +852,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	defer cancel()
 
 	// 先解析出實際執行檔路徑，才能判斷是不是要經過 cmd.exe 的批次檔
-	binPath := adapter.Binary
-	if resolved, err := exec.LookPath(binPath); err == nil {
-		binPath = resolved
-	} else {
-		home, _ := os.UserHomeDir()
-		if home == "" {
-			home = os.Getenv("USERPROFILE")
-		}
-		candidates := []string{
-			filepath.Join(home, "AppData", "Local", "agy", "bin", binPath+".exe"),
-			filepath.Join(home, ".local", "bin", binPath+".exe"),
-			filepath.Join(home, "AppData", "Roaming", "npm", binPath+".cmd"),
-		}
-		for _, c := range candidates {
-			if _, stErr := os.Stat(c); stErr == nil {
-				binPath = c
-				break
-			}
-		}
-	}
+	binPath := resolveBinaryPath(adapter.Binary)
 
 	cleanupPrompt := func() {}
 	stdinText := ""
@@ -816,8 +862,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 		if mode == deliverFile {
 			path, cleanup, err := writePromptFile(promptText)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error: failed to write prompt file: %v\n", err)
-				os.Exit(1)
+				return 1, fmt.Errorf("Error: failed to write prompt file: %w", err)
 			}
 			promptFile, cleanupPrompt = path, cleanup
 		}
@@ -826,7 +871,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 		stdinText = stdin
 	}
 
-	cmd := exec.CommandContext(ctx, binPath, cmdArgs...)
+	cmd := commandFactory(ctx, binPath, cmdArgs...)
 	configureCmdProcessGroup(cmd)
 	if workDir != "" {
 		cmd.Dir = workDir
@@ -835,8 +880,8 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	if stdinText != "" {
 		cmd.Stdin = strings.NewReader(stdinText)
 	}
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	if err := cmd.Start(); err != nil {
 		cleanupPrompt()
@@ -846,8 +891,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 		taskRecord.ExitCode = 1
 		_ = saveRun(taskRecord)
 		recordMu.Unlock()
-		fmt.Fprintf(os.Stderr, "Execution start error: %v\n", err)
-		os.Exit(1)
+		return 1, fmt.Errorf("Execution start error: %w", err)
 	}
 
 	recordMu.Lock()
@@ -856,7 +900,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	recordMu.Unlock()
 
 	// 背景心跳守護（受互斥鎖與 WaitGroup 保護，避免與結束狀態寫入競爭）
-	stopHeartbeat := startHeartbeat(ctx, 15*time.Second, func(now time.Time) {
+	stopHeartbeat := startHeartbeat(ctx, heartbeatInterval, func(now time.Time) {
 		recordMu.Lock()
 		taskRecord.Heartbeat = now
 		_ = saveRun(taskRecord)
@@ -865,7 +909,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 
 	err = cmd.Wait()
 	stopHeartbeat()
-	// 後續分支都以 os.Exit 結束、不會跑 defer，所以在這裡就先清掉暫存 prompt
+	// 在結束前先清掉暫存 prompt 目錄
 	cleanupPrompt()
 
 	now := time.Now()
@@ -878,8 +922,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 		taskRecord.ExitCode = 124
 		_ = saveRun(taskRecord)
 		recordMu.Unlock()
-		fmt.Fprintf(os.Stderr, "Error: command [%s] timed out after %d seconds\n", taskTag, timeoutSec)
-		os.Exit(124)
+		return 124, fmt.Errorf("Error: command [%s] timed out after %d seconds", taskTag, timeoutSec)
 	}
 
 	if err != nil {
@@ -888,20 +931,20 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 			taskRecord.ExitCode = exitErr.ExitCode()
 			_ = saveRun(taskRecord)
 			recordMu.Unlock()
-			os.Exit(exitErr.ExitCode())
+			return exitErr.ExitCode(), nil
 		}
 		taskRecord.Status = "FAILED"
 		taskRecord.ExitCode = 1
 		_ = saveRun(taskRecord)
 		recordMu.Unlock()
-		fmt.Fprintf(os.Stderr, "Execution error: %v\n", err)
-		os.Exit(1)
+		return 1, fmt.Errorf("Execution error: %w", err)
 	}
 
 	taskRecord.Status = "COMPLETED"
 	taskRecord.ExitCode = 0
 	_ = saveRun(taskRecord)
 	recordMu.Unlock()
+	return 0, nil
 }
 
 func main() {
