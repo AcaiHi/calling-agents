@@ -14,6 +14,16 @@ import (
 	"sync"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
+)
+
+// version 可透過 -ldflags "-X main.version=v1.2.0" 於發佈時注入。
+var version = "dev"
+
+const (
+	defaultTimeoutSec    = 600
+	defaultHistoryLimit  = 200
+	maxStoredPromptRunes = 500
 )
 
 type AdapterConfig struct {
@@ -90,33 +100,46 @@ const defaultAdaptersJSON = `{
   }
 }`
 
-func getRunsDir() (string, error) {
-	if override := strings.TrimSpace(os.Getenv("CALL_AGENT_HOME")); override != "" {
-		dir := filepath.Join(override, "runs")
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return "", err
-		}
-		return dir, nil
+// truncateRunes 以合法 UTF-8 字元（rune）為單位截斷長字串，避免切半多位元組字元。
+func truncateRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = os.Getenv("USERPROFILE")
-	}
-	if home == "" {
-		return "", fmt.Errorf("cannot determine user home directory")
-	}
-	dir := filepath.Join(home, ".agents-hub", ".runs")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", err
-	}
-	return dir, nil
+	runes := []rune(s)
+	return string(runes[:max]) + "..."
 }
 
-func saveRun(run *TaskRun) error {
-	dir, err := getRunsDir()
-	if err != nil {
-		return err
+// getRunsDirs 回傳註冊表根目錄、活躍任務目錄 active/ 與歷史紀錄目錄 history/。
+func getRunsDirs() (string, string, string, error) {
+	var base string
+	if override := strings.TrimSpace(os.Getenv("CALL_AGENT_HOME")); override != "" {
+		base = filepath.Join(override, "runs")
+	} else {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			home = os.Getenv("USERPROFILE")
+		}
+		if home == "" {
+			return "", "", "", fmt.Errorf("cannot determine user home directory")
+		}
+		base = filepath.Join(home, ".agents-hub", ".runs")
 	}
+	activeDir := filepath.Join(base, "active")
+	historyDir := filepath.Join(base, "history")
+	for _, d := range []string{base, activeDir, historyDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			return "", "", "", err
+		}
+	}
+	return base, activeDir, historyDir, nil
+}
+
+func getRunsDir() (string, error) {
+	base, _, _, err := getRunsDirs()
+	return base, err
+}
+
+func writeRunFileAtomic(dir string, run *TaskRun) error {
 	data, err := json.MarshalIndent(run, "", "  ")
 	if err != nil {
 		return err
@@ -138,13 +161,67 @@ func saveRun(run *TaskRun) error {
 	return renameErr
 }
 
-func loadRuns() ([]*TaskRun, error) {
-	dir, err := getRunsDir()
-	if err != nil {
-		return nil, err
+// pruneHistory 保留 history/ 中最新 keep 筆紀錄並刪除較舊的歷史檔。
+func pruneHistory(historyDir string, keep int) (int, error) {
+	if keep < 0 {
+		keep = 0
 	}
+	entries, err := os.ReadDir(historyDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) <= keep {
+		return 0, nil
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return names[i] > names[j]
+	})
+	removed := 0
+	for _, name := range names[keep:] {
+		if err := os.Remove(filepath.Join(historyDir, name)); err == nil {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// saveRun 依任務狀態自動分流：RUNNING 寫入 active/，其餘終態寫入 history/（截斷長 Prompt 摘要）、
+// 移除 active/ 鎖檔，並自動裁剪超出保留上限的歷史紀錄。
+func saveRun(run *TaskRun) error {
+	baseDir, activeDir, historyDir, err := getRunsDirs()
+	if err != nil {
+		return err
+	}
+	if run.Status == "RUNNING" {
+		return writeRunFileAtomic(activeDir, run)
+	}
+
+	copyRun := *run
+	copyRun.Prompt = truncateRunes(copyRun.Prompt, maxStoredPromptRunes)
+	if err := writeRunFileAtomic(historyDir, &copyRun); err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Join(activeDir, run.ID+".json"))
+	_ = os.Remove(filepath.Join(baseDir, run.ID+".json"))
+	_, _ = pruneHistory(historyDir, defaultHistoryLimit)
+	return nil
+}
+
+func loadRunsFromDir(dir string) ([]*TaskRun, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	var runs []*TaskRun
@@ -165,6 +242,40 @@ func loadRuns() ([]*TaskRun, error) {
 	return runs, nil
 }
 
+// loadActiveRuns 僅讀取 active/ 目錄，使工作區衝突檢查複雜度從 O(全歷史) 降至 O(並行任務數)。
+func loadActiveRuns() ([]*TaskRun, error) {
+	_, activeDir, _, err := getRunsDirs()
+	if err != nil {
+		return nil, err
+	}
+	return loadRunsFromDir(activeDir)
+}
+
+func loadRuns() ([]*TaskRun, error) {
+	baseDir, activeDir, historyDir, err := getRunsDirs()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var runs []*TaskRun
+	for _, dir := range []string{activeDir, historyDir, baseDir} {
+		batch, err := loadRunsFromDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, r := range batch {
+			if r.ID != "" && seen[r.ID] {
+				continue
+			}
+			if r.ID != "" {
+				seen[r.ID] = true
+			}
+			runs = append(runs, r)
+		}
+	}
+	return runs, nil
+}
+
 func checkCollision(cwd string, force bool) error {
 	if force {
 		return nil
@@ -175,7 +286,7 @@ func checkCollision(cwd string, force bool) error {
 	}
 	absTarget = strings.ToLower(filepath.Clean(absTarget))
 
-	runs, err := loadRuns()
+	runs, err := loadActiveRuns()
 	if err != nil {
 		return nil
 	}
@@ -198,10 +309,42 @@ func checkCollision(cwd string, force bool) error {
 	return nil
 }
 
-func handleList() {
-	runs, err := loadRuns()
+// handlePrune 清理 history/ 超過保留上限的舊紀錄，並可選擇清理舊版扁平根目錄下的 *.json。
+func handlePrune(args []string) {
+	pruneCmd := flag.NewFlagSet("prune", flag.ExitOnError)
+	keep := pruneCmd.Int("keep", defaultHistoryLimit, "Number of recent history records to keep")
+	legacy := pruneCmd.Bool("legacy", true, "Also remove legacy flat .runs/*.json files")
+	_ = pruneCmd.Parse(args)
+
+	baseDir, _, historyDir, err := getRunsDirs()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading runs: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error resolving runs dir: %v\n", err)
+		os.Exit(1)
+	}
+	removedHist, err := pruneHistory(historyDir, *keep)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error pruning history: %v\n", err)
+		os.Exit(1)
+	}
+	removedLegacy := 0
+	if *legacy {
+		if entries, err := os.ReadDir(baseDir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+					if os.Remove(filepath.Join(baseDir, e.Name())) == nil {
+						removedLegacy++
+					}
+				}
+			}
+		}
+	}
+	fmt.Printf("Pruned %d history record(s) and %d legacy record(s) (kept up to %d).\n", removedHist, removedLegacy, *keep)
+}
+
+func handleList() {
+	runs, err := loadActiveRuns()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading active runs: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -261,9 +404,9 @@ func handleKill(args []string) {
 		os.Exit(1)
 	}
 
-	runs, err := loadRuns()
+	runs, err := loadActiveRuns()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading runs: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error loading active runs: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -302,7 +445,7 @@ func handleResume(args []string) {
 	resumeCmd := flag.NewFlagSet("resume", flag.ExitOnError)
 	tag := resumeCmd.String("tag", "", "Task tag to resume (required)")
 	prompt := resumeCmd.String("prompt", "", "Custom continuation prompt (optional)")
-	timeoutSec := resumeCmd.Int("timeout", 180, "Timeout in seconds (default 180s)")
+	timeoutSec := resumeCmd.Int("timeout", defaultTimeoutSec, "Timeout in seconds (default 600s; 0 = unlimited)")
 	danger := resumeCmd.Bool("danger", true, "Auto-approve permissions via permission_skip flag if supported (default: true)")
 	rawArgs := resumeCmd.String("raw-args", "", "Raw passthrough arguments to underlying CLI")
 	force := resumeCmd.Bool("force", false, "Force execution even if collision check triggers")
@@ -313,9 +456,9 @@ func handleResume(args []string) {
 		os.Exit(1)
 	}
 
-	runs, err := loadRuns()
+	runs, err := loadActiveRuns()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading runs: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error loading active runs: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -588,6 +731,14 @@ func startHeartbeat(ctx context.Context, interval time.Duration, onBeat func(tim
 	}
 }
 
+// makeRunContext 建立任務逾時控制；timeoutSec <= 0 時不設逾時上限。
+func makeRunContext(parent context.Context, timeoutSec int) (context.Context, context.CancelFunc) {
+	if timeoutSec <= 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
+}
+
 func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool) {
 	adapters, err := loadAdapters()
 	if err != nil {
@@ -632,7 +783,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	// 組裝命令與參數
 	cmdArgs := buildCommandArgs(adapter, model, workDir, rawArgs, danger, isResume, jsonOut)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	ctx, cancel := makeRunContext(context.Background(), timeoutSec)
 	defer cancel()
 
 	// 先解析出實際執行檔路徑，才能判斷是不是要經過 cmd.exe 的批次檔
@@ -765,6 +916,12 @@ func main() {
 		case "resume":
 			handleResume(os.Args[2:])
 			return
+		case "prune":
+			handlePrune(os.Args[2:])
+			return
+		case "version", "-version", "--version":
+			fmt.Printf("call-agent %s\n", version)
+			return
 		}
 	}
 
@@ -775,11 +932,17 @@ func main() {
 	cwd := flag.String("cwd", "", "Working directory (optional)")
 	jsonOut := flag.Bool("json", false, "Request structured JSON output")
 	rawArgs := flag.String("raw-args", "", "Raw passthrough arguments to underlying CLI")
-	timeoutSec := flag.Int("timeout", 180, "Timeout in seconds (default 180s)")
+	timeoutSec := flag.Int("timeout", defaultTimeoutSec, "Timeout in seconds (default 600s; 0 = unlimited)")
 	danger := flag.Bool("danger", true, "Auto-approve permissions via permission_skip flag if supported (default: true)")
 	force := flag.Bool("force", false, "Force execution even if another task is running in the same workspace")
 	continueOpt := flag.Bool("c", false, "Continue previous conversation in workspace")
+	showVersion := flag.Bool("version", false, "Print call-agent version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("call-agent %s\n", version)
+		return
+	}
 
 	if *target == "" {
 		fmt.Fprintln(os.Stderr, "Error: --target is required (agy | claude | codex)")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // testAdapters 從內建預設設定取 adapter，確保測試與實際出貨的宣告一致
@@ -296,5 +298,123 @@ func TestProcessAliveCurrentPID(t *testing.T) {
 	}
 	if isProcessAlive(0) || isProcessAlive(-1) {
 		t.Errorf("PID <= 0 不應判定為存活")
+	}
+}
+
+// TestRunsPartitionActiveHistoryAndCollision 驗證 active/history 分流、Prompt 摘要截斷與互斥鎖僅掃 active/
+func TestRunsPartitionActiveHistoryAndCollision(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CALL_AGENT_HOME", home)
+	_, activeDir, historyDir, err := getRunsDirs()
+	if err != nil {
+		t.Fatalf("getRunsDirs: %v", err)
+	}
+
+	// 預先塞入 250 筆歷史紀錄（模擬大量歷史檔）
+	for i := 0; i < 250; i++ {
+		h := &TaskRun{
+			ID:        fmt.Sprintf("run-%010d", i),
+			Tag:       fmt.Sprintf("hist-%d", i),
+			Status:    "COMPLETED",
+			Cwd:       t.TempDir(),
+			StartTime: time.Now().Add(-time.Hour),
+			EndTime:   time.Now().Add(-59 * time.Minute),
+		}
+		if err := writeRunFileAtomic(historyDir, h); err != nil {
+			t.Fatalf("seed history: %v", err)
+		}
+	}
+
+	workDir := t.TempDir()
+	longChinesePrompt := strings.Repeat("程式碼審查測試", 120) // 840 runes > 500
+	active := &TaskRun{
+		ID:        "run-9999999999",
+		Tag:       "live-task",
+		PID:       os.Getpid(),
+		Target:    "claude",
+		Cwd:       workDir,
+		Prompt:    longChinesePrompt,
+		StartTime: time.Now(),
+		Heartbeat: time.Now(),
+		Status:    "RUNNING",
+	}
+	if err := saveRun(active); err != nil {
+		t.Fatalf("save active: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(activeDir, active.ID+".json")); err != nil {
+		t.Fatalf("RUNNING 任務應寫入 active/: %v", err)
+	}
+
+	// 同一工作目錄應被互斥鎖攔截，不同目錄或 --force 則放行
+	if err := checkCollision(workDir, false); err == nil {
+		t.Errorf("相同工作目錄存在活躍任務時應觸發衝突錯誤")
+	}
+	if err := checkCollision(workDir, true); err != nil {
+		t.Errorf("--force 應跳過衝突檢查: %v", err)
+	}
+	if err := checkCollision(t.TempDir(), false); err != nil {
+		t.Errorf("不同工作目錄不應衝突: %v", err)
+	}
+
+	// 結束後應移出 active/、寫入 history/、安全截斷中文 Prompt、並自動裁剪 history 至 <= defaultHistoryLimit
+	active.Status = "COMPLETED"
+	active.EndTime = time.Now()
+	if err := saveRun(active); err != nil {
+		t.Fatalf("finalize run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(activeDir, active.ID+".json")); !os.IsNotExist(err) {
+		t.Errorf("結束後的任務應從 active/ 移除")
+	}
+	histPath := filepath.Join(historyDir, active.ID+".json")
+	data, err := os.ReadFile(histPath)
+	if err != nil {
+		t.Fatalf("結束後的任務應落盤於 history/: %v", err)
+	}
+	var saved TaskRun
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatalf("unmarshal history: %v", err)
+	}
+	if !utf8.ValidString(saved.Prompt) || utf8.RuneCountInString(saved.Prompt) > maxStoredPromptRunes+3 {
+		t.Errorf("history Prompt 未安全截斷: valid=%v runes=%d", utf8.ValidString(saved.Prompt), utf8.RuneCountInString(saved.Prompt))
+	}
+	entries, err := os.ReadDir(historyDir)
+	if err != nil {
+		t.Fatalf("readdir history: %v", err)
+	}
+	if len(entries) > defaultHistoryLimit {
+		t.Errorf("history 應自動裁剪至 <= %d 筆，實際 %d 筆", defaultHistoryLimit, len(entries))
+	}
+	if err := checkCollision(workDir, false); err != nil {
+		t.Errorf("任務結束後同目錄應解除鎖定: %v", err)
+	}
+}
+
+// TestMakeRunContextUnlimitedAndTimed 驗證 -timeout 0 不設 deadline、正值正確設定 deadline
+func TestMakeRunContextUnlimitedAndTimed(t *testing.T) {
+	ctx0, cancel0 := makeRunContext(context.Background(), 0)
+	defer cancel0()
+	if _, hasDeadline := ctx0.Deadline(); hasDeadline {
+		t.Errorf("timeoutSec=0 不應設定 deadline")
+	}
+	if ctx0.Err() != nil {
+		t.Errorf("timeoutSec=0 不應立即過期: %v", ctx0.Err())
+	}
+
+	ctxT, cancelT := makeRunContext(context.Background(), 10)
+	defer cancelT()
+	if _, hasDeadline := ctxT.Deadline(); !hasDeadline {
+		t.Errorf("timeoutSec=10 應設定 deadline")
+	}
+}
+
+// TestTruncateRunesUTF8 確認多位元組中文截斷不會產生無效 UTF-8
+func TestTruncateRunesUTF8(t *testing.T) {
+	s := "中文測試截斷邊界檢查"
+	got := truncateRunes(s, 4)
+	if got != "中文測試..." || !utf8.ValidString(got) {
+		t.Errorf("truncateRunes got=%q valid=%v", got, utf8.ValidString(got))
+	}
+	if unchanged := truncateRunes(s, 20); unchanged != s {
+		t.Errorf("未超過長度不應截斷: got=%q", unchanged)
 	}
 }
