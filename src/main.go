@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
+	"sync"
 	"text/tabwriter"
 	"time"
 )
@@ -81,6 +81,7 @@ const defaultAdaptersJSON = `{
     "binary": "codex",
     "exec_subcommand": "exec",
     "model_flag": "-m",
+    "json_flag": "--json",
     "sandbox_flag": "--sandbox",
     "resume_subcommand": "resume",
     "long_prompt": "stdin",
@@ -89,9 +90,14 @@ const defaultAdaptersJSON = `{
   }
 }`
 
-const processQueryLimitedInfo = 0x1000
-
 func getRunsDir() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("CALL_AGENT_HOME")); override != "" {
+		dir := filepath.Join(override, "runs")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return "", err
+		}
+		return dir, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = os.Getenv("USERPROFILE")
@@ -116,7 +122,20 @@ func saveRun(run *TaskRun) error {
 		return err
 	}
 	filePath := filepath.Join(dir, run.ID+".json")
-	return os.WriteFile(filePath, data, 0644)
+	tmpPath := fmt.Sprintf("%s.%d.tmp", filePath, time.Now().UnixNano())
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return err
+	}
+	var renameErr error
+	for i := 0; i < 6; i++ {
+		renameErr = os.Rename(tmpPath, filePath)
+		if renameErr == nil {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = os.Remove(tmpPath)
+	return renameErr
 }
 
 func loadRuns() ([]*TaskRun, error) {
@@ -144,23 +163,6 @@ func loadRuns() ([]*TaskRun, error) {
 		}
 	}
 	return runs, nil
-}
-
-func isProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	h, err := syscall.OpenProcess(processQueryLimitedInfo, false, uint32(pid))
-	if err != nil {
-		return false
-	}
-	defer syscall.CloseHandle(h)
-	var exitCode uint32
-	err = syscall.GetExitCodeProcess(h, &exitCode)
-	if err != nil {
-		return false
-	}
-	return exitCode == 259 // STILL_ACTIVE (0x103)
 }
 
 func checkCollision(cwd string, force bool) error {
@@ -281,8 +283,7 @@ func handleKill(args []string) {
 
 		if matched {
 			fmt.Printf("Terminating task [%s] (PID: %d)...\n", r.Tag, r.PID)
-			cmd := exec.Command("taskkill", "/F", "/T", "/PID", fmt.Sprintf("%d", r.PID))
-			_ = cmd.Run()
+			_ = killProcessTree(r.PID)
 			r.Status = "KILLED"
 			r.EndTime = time.Now()
 			_ = saveRun(r)
@@ -495,6 +496,98 @@ func writePromptFile(promptText string) (string, func(), error) {
 	return path, cleanup, nil
 }
 
+// readPipedStdin 在標準輸入非互動終端（例如透過管道傳入）時讀取全部內容。
+func readPipedStdin(r io.Reader, isTTY bool) (string, error) {
+	if isTTY || r == nil {
+		return "", nil
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+// combinePromptAndStdin 保留同時傳入的 -prompt 指示與管道 STDIN 內容，避免管道輸入被靜默丟棄。
+func combinePromptAndStdin(flagPrompt, stdinData string) string {
+	p := strings.TrimSpace(flagPrompt)
+	s := strings.TrimSpace(stdinData)
+	switch {
+	case p != "" && s != "":
+		return p + "\n\n" + s
+	case p != "":
+		return p
+	default:
+		return s
+	}
+}
+
+// buildCommandArgs 依 adapter 宣告組裝除 prompt 以外的 CLI 參數，支援 claude/agy 的 -c 與 codex 的 exec resume --last。
+func buildCommandArgs(adapter AdapterConfig, model, workDir, rawArgs string, danger, isResume, jsonOut bool) []string {
+	var cmdArgs []string
+	if adapter.ExecSubcommand != "" {
+		cmdArgs = append(cmdArgs, adapter.ExecSubcommand)
+	}
+
+	if isResume {
+		if adapter.ContinueFlag != "" {
+			cmdArgs = append(cmdArgs, strings.Fields(adapter.ContinueFlag)...)
+		} else if adapter.ResumeSubcommand != "" {
+			cmdArgs = append(cmdArgs, adapter.ResumeSubcommand, "--last")
+		}
+	}
+
+	if needsSkipGitCheck(adapter, workDir, rawArgs) {
+		cmdArgs = append(cmdArgs, adapter.SkipGitCheck)
+	}
+
+	if danger && adapter.PermissionSkip != "" {
+		cmdArgs = append(cmdArgs, strings.Fields(adapter.PermissionSkip)...)
+	}
+
+	if model != "" && adapter.ModelFlag != "" {
+		cmdArgs = append(cmdArgs, adapter.ModelFlag, model)
+	}
+
+	if jsonOut && adapter.JsonFlag != "" {
+		cmdArgs = append(cmdArgs, strings.Fields(adapter.JsonFlag)...)
+	}
+
+	if rawArgs != "" {
+		cmdArgs = append(cmdArgs, strings.Fields(rawArgs)...)
+	}
+	return cmdArgs
+}
+
+// startHeartbeat 啟動受 WaitGroup 保護的心跳迴圈；回傳的 stop 函式會阻塞直到最後一次心跳寫入完成。
+func startHeartbeat(ctx context.Context, interval time.Duration, onBeat func(time.Time)) func() {
+	stopCh := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				onBeat(now)
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stopCh)
+			wg.Wait()
+		})
+	}
+}
+
 func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool) {
 	adapters, err := loadAdapters()
 	if err != nil {
@@ -523,6 +616,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	}
 
 	runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
+	var recordMu sync.Mutex
 	taskRecord := &TaskRun{
 		ID:        runID,
 		Tag:       taskTag,
@@ -536,37 +630,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	}
 
 	// 組裝命令與參數
-	var cmdArgs []string
-	if adapter.ExecSubcommand != "" {
-		cmdArgs = append(cmdArgs, adapter.ExecSubcommand)
-	}
-
-	if needsSkipGitCheck(adapter, workDir, rawArgs) {
-		cmdArgs = append(cmdArgs, adapter.SkipGitCheck)
-	}
-
-	if isResume && adapter.ContinueFlag != "" {
-		parts := strings.Fields(adapter.ContinueFlag)
-		cmdArgs = append(cmdArgs, parts...)
-	}
-
-	if danger && adapter.PermissionSkip != "" {
-		parts := strings.Fields(adapter.PermissionSkip)
-		cmdArgs = append(cmdArgs, parts...)
-	}
-
-	if model != "" && adapter.ModelFlag != "" {
-		cmdArgs = append(cmdArgs, adapter.ModelFlag, model)
-	}
-
-	if jsonOut && adapter.JsonFlag != "" {
-		parts := strings.Fields(adapter.JsonFlag)
-		cmdArgs = append(cmdArgs, parts...)
-	}
-
-	if rawArgs != "" {
-		cmdArgs = append(cmdArgs, strings.Fields(rawArgs)...)
-	}
+	cmdArgs := buildCommandArgs(adapter, model, workDir, rawArgs, danger, isResume, jsonOut)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
@@ -612,6 +676,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	}
 
 	cmd := exec.CommandContext(ctx, binPath, cmdArgs...)
+	configureCmdProcessGroup(cmd)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
@@ -624,47 +689,44 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 
 	if err := cmd.Start(); err != nil {
 		cleanupPrompt()
+		recordMu.Lock()
 		taskRecord.Status = "FAILED"
 		taskRecord.EndTime = time.Now()
 		taskRecord.ExitCode = 1
 		_ = saveRun(taskRecord)
+		recordMu.Unlock()
 		fmt.Fprintf(os.Stderr, "Execution start error: %v\n", err)
 		os.Exit(1)
 	}
 
+	recordMu.Lock()
 	taskRecord.PID = cmd.Process.Pid
 	_ = saveRun(taskRecord)
+	recordMu.Unlock()
 
-	// 背景心跳守護
-	stopHeartbeat := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopHeartbeat:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				taskRecord.Heartbeat = time.Now()
-				_ = saveRun(taskRecord)
-			}
-		}
-	}()
+	// 背景心跳守護（受互斥鎖與 WaitGroup 保護，避免與結束狀態寫入競爭）
+	stopHeartbeat := startHeartbeat(ctx, 15*time.Second, func(now time.Time) {
+		recordMu.Lock()
+		taskRecord.Heartbeat = now
+		_ = saveRun(taskRecord)
+		recordMu.Unlock()
+	})
 
 	err = cmd.Wait()
-	close(stopHeartbeat)
+	stopHeartbeat()
 	// 後續分支都以 os.Exit 結束、不會跑 defer，所以在這裡就先清掉暫存 prompt
 	cleanupPrompt()
 
-	taskRecord.EndTime = time.Now()
-	taskRecord.Heartbeat = time.Now()
+	now := time.Now()
+	recordMu.Lock()
+	taskRecord.EndTime = now
+	taskRecord.Heartbeat = now
 
 	if ctx.Err() == context.DeadlineExceeded {
 		taskRecord.Status = "TIMEOUT"
 		taskRecord.ExitCode = 124
 		_ = saveRun(taskRecord)
+		recordMu.Unlock()
 		fmt.Fprintf(os.Stderr, "Error: command [%s] timed out after %d seconds\n", taskTag, timeoutSec)
 		os.Exit(124)
 	}
@@ -674,11 +736,13 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 			taskRecord.Status = "FAILED"
 			taskRecord.ExitCode = exitErr.ExitCode()
 			_ = saveRun(taskRecord)
+			recordMu.Unlock()
 			os.Exit(exitErr.ExitCode())
 		}
 		taskRecord.Status = "FAILED"
 		taskRecord.ExitCode = 1
 		_ = saveRun(taskRecord)
+		recordMu.Unlock()
 		fmt.Fprintf(os.Stderr, "Execution error: %v\n", err)
 		os.Exit(1)
 	}
@@ -686,6 +750,7 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 	taskRecord.Status = "COMPLETED"
 	taskRecord.ExitCode = 0
 	_ = saveRun(taskRecord)
+	recordMu.Unlock()
 }
 
 func main() {
@@ -722,16 +787,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	promptText := *prompt
-	if promptText == "" {
-		fi, _ := os.Stdin.Stat()
-		if (fi.Mode() & os.ModeCharDevice) == 0 {
-			bytes, err := io.ReadAll(os.Stdin)
-			if err == nil {
-				promptText = strings.TrimSpace(string(bytes))
-			}
-		}
+	isTTY := true
+	if fi, err := os.Stdin.Stat(); err == nil {
+		isTTY = (fi.Mode() & os.ModeCharDevice) != 0
 	}
+	stdinData, err := readPipedStdin(os.Stdin, isTTY)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: failed to read STDIN: %v\n", err)
+		os.Exit(1)
+	}
+	promptText := combinePromptAndStdin(*prompt, stdinData)
 
 	if promptText == "" && *rawArgs == "" {
 		fmt.Fprintln(os.Stderr, "Error: prompt is required (via --prompt or STDIN pipe)")
