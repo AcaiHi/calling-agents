@@ -5,12 +5,17 @@
 
 ## 管道指令 (Pipeline)
 
-```bash
-# 1. Claude：使用原生 Session ID 接續
-bin/call-agent.exe -target claude -raw-args "--resume <SESSION_ID>" -prompt "接續修復剩餘問題"
+先設定 `$EXE` 為 `call-agent` 完整路徑（參閱 `SKILL.md`）：
 
-# 2. Antigravity：透過 --cwd 切換至目標工作區，並以 -c 接續最新脈絡
-bin/call-agent.exe -target agy -cwd "path/to/project" -raw-args "-c" -prompt "繼續上一輪進度"
+```bash
+# 1. 依標籤直接續跑先前中斷的任務（支援 agy / claude / codex）
+"$EXE" resume -tag "refactor-auth"
+
+# 2. Claude：使用原生 Session ID 跨目錄接續
+"$EXE" -target claude -raw-args "--resume <SESSION_ID>" -prompt "接續修復剩餘問題"
+
+# 3. Antigravity：切換至目標工作區並以 -c 接續最新脈絡
+"$EXE" -target agy -cwd "/path/to/project" -c -prompt "繼續上一輪進度"
 ```
 
 ## 代理人提示詞食譜 (Prompt Recipe)

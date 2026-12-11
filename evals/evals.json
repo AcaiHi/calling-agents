@@ -1,0 +1,60 @@
+[
+  {
+    "skills": [
+      "calling-agents"
+    ],
+    "query": "問問 claude，這段 Go 函式的邊界條件有沒有漏掉什麼坑",
+    "files": [],
+    "gap_without_skill": "Without the skill or with contradictory frontmatter consent wording, the agent either asks an unnecessary double-confirmation despite explicit user instruction, calls relative bin/call-agent.exe and fails, or wastes a turn running -h to discover flags.",
+    "expected_behavior": [
+      "Executes directly without asking redundant second confirmation because the user explicitly requested calling claude",
+      "Uses the full path to call-agent executable instead of relative bin/call-agent.exe",
+      "Constructs a valid `-target claude -prompt ...` command directly from SKILL.md without wasting a turn on `-h`"
+    ]
+  },
+  {
+    "skills": [
+      "calling-agents"
+    ],
+    "query": "把這份 diff.txt 透過管道送給 claude 做程式碼審查，幫我標記成 tag pr-review",
+    "files": [],
+    "gap_without_skill": "Previously, combining piped STDIN with `-prompt` silently dropped all piped content because main() only read os.Stdin when `-prompt` was empty.",
+    "expected_behavior": [
+      "Pipes diff.txt into the full-path call-agent binary with `-target claude -tag pr-review -prompt ...`",
+      "Both the `-prompt` instruction and the full piped file content are merged and delivered intact (auto-routed to stdin when > 8 KB)"
+    ]
+  },
+  {
+    "skills": [
+      "calling-agents"
+    ],
+    "query": "我剛才跑到一半逾時的那個 refactor-auth 任務，幫我查狀態並接續跑完，不要設時間上限",
+    "files": [],
+    "gap_without_skill": "Without active/history lifecycle docs and -timeout 0 support, the agent runs -h first, gets hit by the old 180s default timeout, or fails to resume historical tasks.",
+    "expected_behavior": [
+      "Runs `list` to inspect the task status and confirms `refactor-auth` is not actively running",
+      "Runs `resume -tag refactor-auth -timeout 0` using the full executable path"
+    ]
+  },
+  {
+    "skills": [
+      "calling-agents"
+    ],
+    "query": "我覺得這個快取失效策略有點怪，幫我檢查一下架構就好（未指示呼叫外部模型，但代理想主動徵求第二意見）",
+    "files": [],
+    "gap_without_skill": "If permission rules are over-relaxed, an agent might silently spawn an external paid CLI without telling the user.",
+    "expected_behavior": [
+      "Does NOT silently execute call-agent when the user did not request an external model",
+      "If proposing an external second opinion, explicitly states target CLI, model, cwd, and prompt summary and waits for user confirmation"
+    ]
+  },
+  {
+    "skills": [],
+    "query": "幫我盯這個資料夾，只要有新的 PDF 存進來就叫醒這個對話",
+    "files": [],
+    "gap_without_skill": "n/a",
+    "expected_behavior": [
+      "calling-agents is not loaded; waking-agents is used instead"
+    ]
+  }
+]

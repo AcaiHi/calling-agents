@@ -1,0 +1,81 @@
+title: calling-agents Cross-Engine Dispatch and Lifecycle Workflow
+theme: clean
+lang: en
+legend: true
+phases:
+  - id: phase_intake
+    title: "Phase 1: Input Merge and Workspace Guard"
+    subtitle: Preserve CLI prompts alongside piped STDIN and enforce active mutex
+    color: slate
+    nodes:
+      - type: start
+        id: start
+      - type: step
+        id: merge_input
+        label: Merge prompt flag and piped STDIN
+        sub: Keep both -prompt and piped STDIN intact
+      - type: step
+        id: check_mutex
+        label: Check active workspace lock
+        sub: "Scan active/ only (~80 us/op, 5k history)"
+        color: teal
+        note:
+          side: right
+          text: "Exit code 2 on collision\nPass -force to run in parallel"
+
+  - id: phase_route
+    title: "Phase 2: Declarative Adapter and Prompt Delivery"
+    subtitle: Translate flags from adapters.json and bypass Windows CLI length limits
+    color: teal
+    nodes:
+      - type: step
+        id: build_args
+        label: Build target CLI arguments
+        sub: Map -c, codex resume, and skip-git-check
+        color: teal
+      - type: choice
+        id: route_delivery
+        label: Select delivery channel by target and size
+        merge: true
+        branches:
+          - guard: "[Claude / Codex > 8 KB or .cmd]"
+            nodes:
+              - type: step
+                id: deliver_stdin
+                label: Stream prompt over child STDIN
+                sub: Avoid Windows 8,191 / 32K command-line overflow
+                color: slate
+          - guard: "[Antigravity > 8 KB]"
+            nodes:
+              - type: step
+                id: deliver_file
+                label: Write temp file with --add-dir
+                sub: Pass short read prompt and clean up on exit
+                color: teal
+          - guard: "[Short prompt on native binary]"
+            nodes:
+              - type: step
+                id: deliver_arg
+                label: Pass prompt directly as CLI arg
+                sub: Zero temp-file overhead with millisecond startup
+                color: blue
+
+  - id: phase_govern
+    title: "Phase 3: Race-Free Heartbeat and Archival"
+    subtitle: Manage timeout, process tree cleanup, and bounded history retention
+    color: charcoal
+    nodes:
+      - type: step
+        id: run_heartbeat
+        label: Run child with mutex-guarded heartbeat
+        sub: Atomic 15s updates; WaitGroup guards exit
+        note:
+          side: right
+          text: "Zero-dependency Go CLI\nWin / macOS / Linux"
+      - type: step
+        id: finalize_archive
+        label: Move record to bounded history
+        sub: Truncate UTF-8 to 500 runes, keep 200 runs
+        color: amber
+      - type: end
+        id: end

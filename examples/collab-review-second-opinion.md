@@ -5,9 +5,14 @@
 
 ## 管道指令 (Pipeline)
 
+先設定 `$EXE` 為 `call-agent` 完整路徑（參閱 `SKILL.md`）：
+
 ```bash
-# 呼叫另一模型（例如 Claude 或 Gemini Flash）進行審查
-bin/call-agent.exe -target agy -model "<fast-model>" -prompt "請評估此架構..."
+# 呼叫另一模型進行獨立架構審查（可選擇指定 -model）
+cat proposal.md | "$EXE" -target claude -tag "arch-review" -prompt "請扮演資深架構師嚴苛審查這份設計草案..."
+
+# 或指定特定模型
+"$EXE" -target agy -model "<model>" -prompt "請評估此架構設計是否存在單點故障..."
 ```
 
 ## 代理人提示詞食譜 (Prompt Recipe)
