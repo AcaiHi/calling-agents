@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="946" height="670" viewBox="0 0 946 670">
+<rect x="0" y="0" width="946" height="670" fill="#FFFFFF"/>
+<title>calling-agents 跨引擎非互動調度與任務治理流程</title>
+
+<!-- Phase swimband fills -->
+<rect x="4" y="4" width="938" height="182" fill="#F8FAFC"/>
+<rect x="4" y="188" width="938" height="256.7" fill="#F0FDFA"/>
+<rect x="4" y="446.7" width="938" height="186" fill="#F8FAFC"/>
+<!-- Phase left accent bars -->
+<rect x="4" y="4" width="4" height="182" fill="#475569"/>
+<rect x="4" y="188" width="4" height="256.7" fill="#0D9488"/>
+<rect x="4" y="446.7" width="4" height="186" fill="#1E293B"/>
+<!-- Phase dividers -->
+<g stroke="#E2E8F0" stroke-width="1">
+<line x1="4" y1="187" x2="942" y2="187"/>
+<line x1="4" y1="445.7" x2="942" y2="445.7"/>
+<line x1="4" y1="633.7" x2="942" y2="633.7"/>
+</g>
+
+<!-- Control flow edges -->
+<path d="M474 36 V48" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 102 V114" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 168 V200" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M460 305.7 H176 Q168 305.7 168 313.7 V337.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M168 391.7 V409.7 Q168 417.7 176 417.7 H457" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 317.7 V337.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 391.7 V402.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M488 305.7 H772 Q780 305.7 780 313.7 V337.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M780 391.7 V409.7 Q780 417.7 772 417.7 H491" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 254 V287.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 426.7 V458.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 512.7 V524.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<path d="M474 578.7 V590.7" stroke="#334155" stroke-width="1.2" fill="none"/>
+<polygon points="474,54 470.5,47 477.5,47" fill="#334155"/>
+<polygon points="474,120 470.5,113 477.5,113" fill="#334155"/>
+<polygon points="474,206 470.5,199 477.5,199" fill="#334155"/>
+<polygon points="168,343.7 164.5,336.7 171.5,336.7" fill="#334155"/>
+<polygon points="463,417.7 456,414.2 456,421.2" fill="#334155"/>
+<polygon points="474,343.7 470.5,336.7 477.5,336.7" fill="#334155"/>
+<polygon points="474,408.7 470.5,401.7 477.5,401.7" fill="#334155"/>
+<polygon points="780,343.7 776.5,336.7 783.5,336.7" fill="#334155"/>
+<polygon points="485,417.7 492,414.2 492,421.2" fill="#334155"/>
+<polygon points="474,293.7 470.5,286.7 477.5,286.7" fill="#334155"/>
+<polygon points="474,464.7 470.5,457.7 477.5,457.7" fill="#334155"/>
+<polygon points="474,530.7 470.5,523.7 477.5,523.7" fill="#334155"/>
+<polygon points="474,596.7 470.5,589.7 477.5,589.7" fill="#334155"/>
+
+<!-- UML nodes -->
+<circle cx="474" cy="29" r="7" fill="#0F172A"/>
+<rect x="336" y="54" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#475569" stroke-width="1.4"/>
+<rect x="336" y="120" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.4"/>
+<rect x="336" y="206" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.4"/>
+<rect x="30" y="343.7" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#475569" stroke-width="1.4"/>
+<rect x="336" y="343.7" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.4"/>
+<rect x="642" y="343.7" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4"/>
+<polygon points="474,293.7 488,305.7 474,317.7 460,305.7" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.4"/>
+<rect x="336" y="464.7" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.4"/>
+<rect x="336" y="530.7" width="276" height="48" rx="7" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
+<circle cx="474" cy="605.7" r="9" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.4"/>
+<circle cx="474" cy="605.7" r="5" fill="#0F172A"/>
+
+<!-- Merge nodes -->
+<polygon points="474,408.7 485,417.7 474,426.7 463,417.7" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.4"/>
+
+<!-- Step labels -->
+<text x="474" y="74" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">合併提示詞與標準輸入管道</text>
+<text x="474" y="90" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">同步保留 -prompt 指示與 STDIN 全文，避免管道遺失</text>
+<text x="474" y="140" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">檢查工作區活躍任務鎖</text>
+<text x="474" y="156" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">僅掃描 active/ 目錄（5,000 筆歷史下約 80 us/op）</text>
+<text x="474" y="226" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">建立目標引擎原生參數</text>
+<text x="474" y="242" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">處理 -c / codex exec resume --last 與非 Git 目錄偵測</text>
+<text x="168" y="363.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">傳送長提示詞至子行程 STDIN</text>
+<text x="168" y="379.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">避開 Windows 8,191 / 32K 命令列上限</text>
+<text x="474" y="363.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">寫入暫存檔並掛載 --add-dir</text>
+<text x="474" y="379.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">傳入短讀檔指令，結束後自動刪除暫存目錄</text>
+<text x="780" y="363.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">執行目標 CLI 並直傳原生參數</text>
+<text x="780" y="379.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">零額外檔案開銷，毫秒級啟動子行程</text>
+<text x="474" y="484.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">啟動子行程與互斥心跳守護</text>
+<text x="474" y="500.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">每 15 秒原子寫入 active/，WaitGroup 確保結束不覆寫</text>
+<text x="474" y="550.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="11" font-weight="bold" fill="#0F172A">儲存終態紀錄並裁剪歷史區</text>
+<text x="474" y="566.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9" fill="#64748B">截斷 500 字 UTF-8 摘要、自動保留最新 200 筆紀錄</text>
+
+<!-- Guard and branch labels -->
+<text x="484" y="285.7" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="10" fill="#0F172A">依引擎與長度選擇交付管道</text>
+<text x="314" y="299.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#0F172A">[Claude / Codex &gt; 8 KB 或 .cmd]</text>
+<text x="481" y="329.7" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#0F172A">[Antigravity &gt; 8 KB]</text>
+<text x="634" y="299.7" text-anchor="middle" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#0F172A">[短提示詞原生執行檔]</text>
+
+<!-- Phase headers -->
+<text x="20" y="26" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="12" font-weight="bold" fill="#475569">階段一：輸入整併與工作區互斥保護</text>
+<text x="20" y="41" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="10" fill="#64748B">完整保留命令列與管道輸入，以次毫秒級檢查防範同目錄碰撞</text>
+<text x="20" y="210" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="12" font-weight="bold" fill="#0D9488">階段二：聲明式轉譯與安全交付分流</text>
+<text x="20" y="225" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="10" fill="#64748B">讀取 adapters.json 並依長度與批次檔自動切換交付管道</text>
+<text x="20" y="468.7" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="12" font-weight="bold" fill="#1E293B">階段三：無競爭心跳監控與分區歸檔</text>
+<text x="20" y="483.7" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="10" fill="#64748B">互斥心跳守護、600 秒預設逾時與歷史自動裁剪</text>
+
+<!-- Callout notes -->
+<path d="M620 144 Q646 126 672 138" stroke="#0D9488" stroke-width="1" fill="none"/>
+<circle cx="620" cy="144" r="3.2" fill="#0D9488"/>
+<text x="678" y="141" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#334155">同目錄碰撞時回傳退出碼 2</text>
+<text x="678" y="154" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#334155">加 -force 可刻意並行</text>
+<path d="M620 488.7 Q646 470.7 672 482.7" stroke="#1E293B" stroke-width="1" fill="none"/>
+<circle cx="620" cy="488.7" r="3.2" fill="#1E293B"/>
+<text x="678" y="485.7" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#334155">零外部依賴 Go 核心</text>
+<text x="678" y="498.7" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#334155">跨 Win / macOS / Linux</text>
+
+<!-- Legend -->
+<circle cx="343.18" cy="652.7" r="5" fill="#0F172A"/>
+<circle cx="360.18" cy="652.7" r="6.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.2"/>
+<circle cx="360.18" cy="652.7" r="3.5" fill="#0F172A"/>
+<text x="374.18" y="656.2" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#334155">初始／終止</text>
+<rect x="444.05" y="645.7" width="24" height="14" rx="4" fill="#FFFFFF" stroke="#334155" stroke-width="1.4"/>
+<text x="474.05" y="656.2" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#334155">活動節點</text>
+<polygon points="542.95,645.7 551.95,652.7 542.95,659.7 533.95,652.7" fill="#FFFFFF" stroke="#334155" stroke-width="1.4"/>
+<text x="557.95" y="656.2" font-family="'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif" font-size="9.5" fill="#334155">決策／匯合</text>
+</svg>

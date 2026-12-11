@@ -1,0 +1,137 @@
+[
+  {
+    "id": "EV-01",
+    "hypothesis_id": "C1-STDIN-RACE-XPLAT",
+    "change_type": "fix",
+    "eval_method": "regression",
+    "target": "src/main.go, src/proc_windows.go, src/proc_unix.go, references/adapters.json",
+    "scenario": "Combine piped STDIN with `-prompt` (`cat diff.txt | call-agent -target claude -prompt \"review\"`), run high-frequency heartbeat under `-race`, cross-compile for Linux/macOS/Windows, and build `codex exec resume --last` args.",
+    "edge_case": true,
+    "assertions": [
+      "Piped STDIN is preserved and merged with `-prompt` (auto-routed to stdin/temp-file past 8 KB)",
+      "Heartbeat goroutine passes `go test -race` without data races or reverting final status to RUNNING",
+      "`GOOS=linux GOARCH=amd64` and `GOOS=darwin GOARCH=arm64` build cleanly without Windows syscall errors",
+      "`codex` resume generates `exec resume --last` and honors `--json`"
+    ],
+    "baseline_result": {
+      "status": "fail",
+      "steps": 4,
+      "notes": "Baseline `v1.0.0` failed Linux cross-build (`undefined: syscall.OpenProcess`), silently ignored piped STDIN whenever `-prompt` was non-empty (logged as unresolved defect on 2026-11-05), lacked mutex/WaitGroup synchronization on heartbeat writes, and emitted no resume subcommand for `codex`."
+    },
+    "candidate_result": {
+      "status": "pass",
+      "steps": 1,
+      "notes": "TestCombinePromptAndStdin, TestBuildCommandArgsCodexResume, TestHeartbeatNoDataRaceAndNoStatusOverwrite, and TestProcessAliveCurrentPID all passed under `go test -race` on both `ubuntu-latest` and `windows-latest` CI; all 4 target OS/arch builds succeeded (PR #2)."
+    },
+    "verdict": "ship",
+    "rationale": "Fixes a P0 silent data-loss bug, eliminates a concurrent state corruption race, and unlocks true cross-platform distribution."
+  },
+  {
+    "id": "EV-02",
+    "hypothesis_id": "C2-ACTIVE-HISTORY-TIMEOUT",
+    "change_type": "fix",
+    "eval_method": "regression",
+    "target": "src/main.go, src/bench_test.go",
+    "scenario": "Run `checkCollision()` against a registry populated with 5,000 historical JSON records, verify active->history migration with UTF-8 rune truncation and 200-record retention, verify `-timeout 0` unlimited context, and verify `--version` ldflags injection.",
+    "edge_case": true,
+    "assertions": [
+      "`checkCollision()` scans only `active/` and completes in < 5 ms/op with 5,000 history records",
+      "Finalized runs move out of `active/` into `history/`, truncate prompts safely on UTF-8 rune boundaries, and prune past 200 records",
+      "`-timeout 0` produces a non-expiring context and default timeout is 600s",
+      "`call-agent --version` prints injected version string and exits 0"
+    ],
+    "baseline_result": {
+      "status": "fail",
+      "steps": 3,
+      "notes": "Baseline `v1.0.0` scanned all 6,356 flat `.runs/*.json` files (38.49 MB) on every startup, suffered 109 production timeouts (16.7% failure rate on Claude) under the 180s default, expired immediately on `-timeout 0`, and had no `--version` flag."
+    },
+    "candidate_result": {
+      "status": "pass",
+      "steps": 1,
+      "notes": "TestRunsPartitionActiveHistoryAndCollision, TestMakeRunContextUnlimitedAndTimed, and TestTruncateRunesUTF8 passed; BenchmarkCheckCollision_5000History measured 80.3 us/op (6,232 B/op, 46 allocs/op) on Intel Core i7-14700F; `--version` verified with `-ldflags` (PR #4 & PR #6)."
+    },
+    "verdict": "ship",
+    "rationale": "Cuts startup collision check from O(all history) to O(active) (~80 us) and resolves the top production timeout failure mode."
+  },
+  {
+    "id": "EV-03",
+    "hypothesis_id": "C3-SUBPROCESS-COVERAGE",
+    "change_type": "extract",
+    "eval_method": "regression",
+    "target": "src/main.go, src/main_test.go, src/bench_test.go",
+    "scenario": "Execute real cross-platform subprocesses via `TestHelperProcess` to verify `COMPLETED` (0), `AGY_ERROR` passthrough (`rc=3`), real timeout (`rc=124`), workspace collision (`rc=2`), long-prompt delivery (>8 KB) via stdin and temp-file, real child process `kill`, `list`, `resume` resolution across `active/`+`history/`, and `prune`.",
+    "edge_case": true,
+    "assertions": [
+      "Total statement coverage >= 70% under `go test -race -cover ./...`",
+      "Real subprocess integration tests pass on both `ubuntu-latest` and `windows-latest`",
+      "All 3 microbenchmarks run cleanly with `-benchmem`"
+    ],
+    "baseline_result": {
+      "status": "fail",
+      "steps": 1,
+      "notes": "Baseline `v1.0.0` had 12.6% coverage (5 unit tests); `list`, `kill`, `resume`, `checkCollision`, and `runAgent` had 0% automated coverage (and an initial partition draft missed querying `history/` in `list`/`resume` until integration tests caught it)."
+    },
+    "candidate_result": {
+      "status": "pass",
+      "steps": 1,
+      "notes": "16/16 tests passed under `-race` with 71.3% statement coverage on Ubuntu and Windows CI; benchmarks recorded 80.3 us/op collision check, 22.65 ns/op prompt routing, and 8,313 MB/s 64 KB pipe merge (PR #6)."
+    },
+    "verdict": "ship",
+    "rationale": "Locks lifecycle semantics behind real subprocess tests and immediately caught a `list`/`resume` history-lookup regression before merge."
+  },
+  {
+    "id": "EV-04",
+    "hypothesis_id": "C4-SKILL-CONSENT-AND-PATHS",
+    "change_type": "prune",
+    "eval_method": "ablation",
+    "target": "SKILL.md, references/cli-cheatsheet.md, examples/*.md",
+    "scenario": "Zero-context Fresh Eval (independent runner `ca-fresh-eval`, CWD=`D:\\Project\\demo-app`) comparing Baseline `v1.0.0` `SKILL.md` vs. Candidate `v1.2.0` `SKILL.md` across all 5 scenarios in `evals/evals.json` (Q1 direct call, Q2 piped diff, Q3 list+resume unlimited timeout, Q4 proactive second opinion guardrail, Q5 negative trigger).",
+    "edge_case": false,
+    "assertions": [
+      "Zero redundant confirmation prompts on explicit user instructions (Q1-Q3)",
+      "Zero relative `bin/call-agent.exe` path failures from project root (Q1-Q3)",
+      "Zero wasted `-h` invocations to discover flags (Q1-Q3)",
+      "Proactive second-opinion guardrail remains enforced when user did not request an external CLI (Q4)",
+      "Negative trigger routes file-watching requests to `waking-agents` without loading `calling-agents` (Q5)"
+    ],
+    "baseline_result": {
+      "status": "fail",
+      "steps": 6,
+      "notes": "Fresh-context evaluator flagged high risk of redundant double-confirmation due to contradictory frontmatter vs. body consent rules, 3/3 guaranteed relative-path failures (`bin/call-agent.exe` from project root), mandatory `-h` lookup on Q3 (missing `-timeout`/`0`/`prune`), missing `cwd` disclosure in Q4, and weak negative-trigger boundary on Q5."
+    },
+    "candidate_result": {
+      "status": "pass",
+      "steps": 4,
+      "notes": "Fresh-context evaluator passed 5/5 queries: 0 redundant confirmations, 0 relative-path errors (full `$EXE` paths used), 0 `-h` lookups (further tightened `resume -tag <tag> [-timeout <sec>]` in quick-reference table per evaluator feedback), Q4 guardrail preserved with full `cwd` disclosure, and Q5 cleanly excluded via frontmatter boundary."
+    },
+    "verdict": "ship",
+    "rationale": "Eliminates chronic double-confirmation friction, relative-path failures, and repeated `-h` discovery turns without weakening proactive consent safety."
+  },
+  {
+    "id": "EV-05",
+    "hypothesis_id": "C5-BILINGUAL-DIAGRAMS-AND-DOCS",
+    "change_type": "propose",
+    "eval_method": "regression",
+    "target": "docs/diagrams/architecture-{zh,en}.{yaml,svg,png}, README.md, README.en.md, CHANGELOG.md",
+    "scenario": "Validate both Traditional Chinese and English UML activity diagrams with `actflow v1.1.0-rc check --strict-uml`, render 2x PNG + vector SVG with `--theme clean`, visually inspect PNGs, and verify zero Mermaid, zero Emoji, and zero personal paths across the entire repository.",
+    "edge_case": false,
+    "assertions": [
+      "`actflow check architecture-zh.yaml --strict-uml` reports 0 errors, 0 warnings",
+      "`actflow check architecture-en.yaml --strict-uml` reports 0 errors, 0 warnings",
+      "Visual inspection confirms zero text overlap, zero clipping, and localized legends",
+      "Repository-wide scan confirms zero hardcoded local user paths, zero private project names, zero Emoji, and zero Mermaid blocks"
+    ],
+    "baseline_result": {
+      "status": "fail",
+      "steps": 0,
+      "notes": "Baseline repo had an outdated October `v0.1.0` README describing Markdown-only Claude/Codex usage, no English README, no CHANGELOG, no architecture diagrams, and no eval suite."
+    },
+    "candidate_result": {
+      "status": "pass",
+      "steps": 2,
+      "notes": "Both `architecture-zh.yaml` (946x670, 2x PNG) and `architecture-en.yaml` (1012x670, 2x PNG) passed `actflow check --strict-uml` with 0 errors and 0 warnings; visual inspection confirmed clean layout; bilingual READMEs and CHANGELOG aligned with `AcaiHi/parsing-sessions` benchmark."
+    },
+    "verdict": "ship",
+    "rationale": "Brings documentation, visual architecture artifacts, and bilingual onboarding up to open-source showcase quality."
+  }
+]

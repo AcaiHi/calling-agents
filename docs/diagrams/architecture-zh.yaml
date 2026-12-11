@@ -1,0 +1,81 @@
+title: calling-agents 跨引擎非互動調度與任務治理流程
+theme: clean
+lang: zh
+legend: true
+phases:
+  - id: phase_intake
+    title: 階段一：輸入整併與工作區互斥保護
+    subtitle: 完整保留命令列與管道輸入，以次毫秒級檢查防範同目錄碰撞
+    color: slate
+    nodes:
+      - type: start
+        id: start
+      - type: step
+        id: merge_input
+        label: 合併提示詞與標準輸入管道
+        sub: 同步保留 -prompt 指示與 STDIN 全文，避免管道遺失
+      - type: step
+        id: check_mutex
+        label: 檢查工作區活躍任務鎖
+        sub: 僅掃描 active/ 目錄（5,000 筆歷史下約 80 us/op）
+        color: teal
+        note:
+          side: right
+          text: "同目錄碰撞時回傳退出碼 2\n加 -force 可刻意並行"
+
+  - id: phase_route
+    title: 階段二：聲明式轉譯與安全交付分流
+    subtitle: 讀取 adapters.json 並依長度與批次檔自動切換交付管道
+    color: teal
+    nodes:
+      - type: step
+        id: build_args
+        label: 建立目標引擎原生參數
+        sub: 處理 -c / codex exec resume --last 與非 Git 目錄偵測
+        color: teal
+      - type: choice
+        id: route_delivery
+        label: 依引擎與長度選擇交付管道
+        merge: true
+        branches:
+          - guard: "[Claude / Codex > 8 KB 或 .cmd]"
+            nodes:
+              - type: step
+                id: deliver_stdin
+                label: 傳送長提示詞至子行程 STDIN
+                sub: 避開 Windows 8,191 / 32K 命令列上限
+                color: slate
+          - guard: "[Antigravity > 8 KB]"
+            nodes:
+              - type: step
+                id: deliver_file
+                label: 寫入暫存檔並掛載 --add-dir
+                sub: 傳入短讀檔指令，結束後自動刪除暫存目錄
+                color: teal
+          - guard: "[短提示詞原生執行檔]"
+            nodes:
+              - type: step
+                id: deliver_arg
+                label: 執行目標 CLI 並直傳原生參數
+                sub: 零額外檔案開銷，毫秒級啟動子行程
+                color: blue
+
+  - id: phase_govern
+    title: 階段三：無競爭心跳監控與分區歸檔
+    subtitle: 互斥心跳守護、600 秒預設逾時與歷史自動裁剪
+    color: charcoal
+    nodes:
+      - type: step
+        id: run_heartbeat
+        label: 啟動子行程與互斥心跳守護
+        sub: 每 15 秒原子寫入 active/，WaitGroup 確保結束不覆寫
+        note:
+          side: right
+          text: "零外部依賴 Go 核心\n跨 Win / macOS / Linux"
+      - type: step
+        id: finalize_archive
+        label: 儲存終態紀錄並裁剪歷史區
+        sub: 截斷 500 字 UTF-8 摘要、自動保留最新 200 筆紀錄
+        color: amber
+      - type: end
+        id: end
