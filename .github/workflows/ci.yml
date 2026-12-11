@@ -49,8 +49,8 @@ jobs:
         working-directory: src
         run: |
           mkdir -p ../dist
-          GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w" -o ../dist/call-agent-linux-amd64 .
-          GOOS=darwin  GOARCH=arm64 go build -ldflags "-s -w" -o ../dist/call-agent-darwin-arm64 .
-          GOOS=darwin  GOARCH=amd64 go build -ldflags "-s -w" -o ../dist/call-agent-darwin-amd64 .
-          GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -o ../dist/call-agent-windows-amd64.exe .
+          GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w -X main.version=ci" -o ../dist/call-agent-linux-amd64 .
+          GOOS=darwin  GOARCH=arm64 go build -ldflags "-s -w -X main.version=ci" -o ../dist/call-agent-darwin-arm64 .
+          GOOS=darwin  GOARCH=amd64 go build -ldflags "-s -w -X main.version=ci" -o ../dist/call-agent-darwin-amd64 .
+          GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.version=ci" -o ../dist/call-agent-windows-amd64.exe .
           ls -lh ../dist
