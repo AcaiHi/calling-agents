@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // testAdapters 從內建預設設定取 adapter，確保測試與實際出貨的宣告一致
@@ -165,5 +168,133 @@ func TestNeedsSkipGitCheck(t *testing.T) {
 	}
 	if needsSkipGitCheck(codex, worktree, "") {
 		t.Errorf(".git 為檔案（worktree）時應視為 git repo")
+	}
+}
+
+// TestCombinePromptAndStdin 驗證 cat file | call-agent -prompt "..." 不會靜默丟棄 STDIN
+func TestCombinePromptAndStdin(t *testing.T) {
+	piped, err := readPipedStdin(strings.NewReader("diff --git a/foo.go b/foo.go\n+ok\n"), false)
+	if err != nil {
+		t.Fatalf("readPipedStdin: %v", err)
+	}
+	combined := combinePromptAndStdin("進行代碼審查", piped)
+	if !strings.Contains(combined, "進行代碼審查") || !strings.Contains(combined, "diff --git a/foo.go") {
+		t.Fatalf("combinePromptAndStdin 遺失指示或管道內容: %q", combined)
+	}
+
+	// 互動終端（isTTY=true）不應讀取 stdin
+	ttyOut, err := readPipedStdin(strings.NewReader("ignored"), true)
+	if err != nil || ttyOut != "" {
+		t.Fatalf("isTTY=true 應回傳空字串: got=%q err=%v", ttyOut, err)
+	}
+
+	// 僅有管道或僅有 -prompt 皆應保留原值
+	if got := combinePromptAndStdin("", "  only stdin  "); got != "only stdin" {
+		t.Errorf("stdin-only: got=%q", got)
+	}
+	if got := combinePromptAndStdin("  only prompt  ", ""); got != "only prompt" {
+		t.Errorf("prompt-only: got=%q", got)
+	}
+
+	// 合併後超過 8 KB 時應自動切換為 stdin/file 交付，避免觸發 Windows 命令行上限
+	ad := testAdapters(t)
+	bigStdin := strings.Repeat("x", longPromptThreshold+100)
+	bigCombined := combinePromptAndStdin("請摘要", bigStdin)
+	if got := choosePromptDelivery(ad["claude"], bigCombined, `claude.exe`); got != deliverStdin {
+		t.Errorf("合併後長 prompt 給 claude 應走 stdin，got=%d", got)
+	}
+	if got := choosePromptDelivery(ad["agy"], bigCombined, `agy.exe`); got != deliverFile {
+		t.Errorf("合併後長 prompt 給 agy 應走暫存檔，got=%d", got)
+	}
+}
+
+// TestBuildCommandArgsCodexResume 驗證 codex resume 組裝 exec resume --last，且不影響 claude/agy 的 -c
+func TestBuildCommandArgsCodexResume(t *testing.T) {
+	ad := testAdapters(t)
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	codexResume := buildCommandArgs(ad["codex"], "o3", repo, "", true, true, true)
+	wantCodex := []string{"exec", "resume", "--last", "-m", "o3", "--json"}
+	if !reflect.DeepEqual(codexResume, wantCodex) {
+		t.Errorf("codex resume args 不符: got=%q want=%q", codexResume, wantCodex)
+	}
+
+	claudeResume := buildCommandArgs(ad["claude"], "sonnet", repo, "", true, true, false)
+	wantClaude := []string{"-c", "--dangerously-skip-permissions", "--model", "sonnet"}
+	if !reflect.DeepEqual(claudeResume, wantClaude) {
+		t.Errorf("claude resume args 不符: got=%q want=%q", claudeResume, wantClaude)
+	}
+
+	agyResume := buildCommandArgs(ad["agy"], "", repo, "--effort high", false, true, true)
+	wantAgy := []string{"-c", "--output-format", "json", "--effort", "high"}
+	if !reflect.DeepEqual(agyResume, wantAgy) {
+		t.Errorf("agy resume args 不符: got=%q want=%q", agyResume, wantAgy)
+	}
+}
+
+// TestHeartbeatNoDataRaceAndNoStatusOverwrite 在 -race 下高頻觸發心跳並結束任務，確認零競爭且最終狀態不被覆寫
+func TestHeartbeatNoDataRaceAndNoStatusOverwrite(t *testing.T) {
+	t.Setenv("CALL_AGENT_HOME", t.TempDir())
+	var mu sync.Mutex
+	rec := &TaskRun{
+		ID:        "run-race-check",
+		Tag:       "race-test",
+		PID:       os.Getpid(),
+		Target:    "claude",
+		Cwd:       t.TempDir(),
+		StartTime: time.Now(),
+		Heartbeat: time.Now(),
+		Status:    "RUNNING",
+	}
+	if err := saveRun(rec); err != nil {
+		t.Fatalf("initial saveRun: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	beats := 0
+	stop := startHeartbeat(ctx, 5*time.Millisecond, func(now time.Time) {
+		mu.Lock()
+		rec.Heartbeat = now
+		beats++
+		_ = saveRun(rec)
+		mu.Unlock()
+	})
+
+	time.Sleep(35 * time.Millisecond)
+	stop()
+
+	mu.Lock()
+	rec.Status = "COMPLETED"
+	rec.EndTime = time.Now()
+	if err := saveRun(rec); err != nil {
+		mu.Unlock()
+		t.Fatalf("final saveRun: %v", err)
+	}
+	gotBeats := beats
+	mu.Unlock()
+
+	if gotBeats == 0 {
+		t.Fatalf("預期至少觸發一次心跳，got=0")
+	}
+	runs, err := loadRuns()
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("loadRuns 預期 1 筆: len=%d err=%v", len(runs), err)
+	}
+	if runs[0].Status != "COMPLETED" {
+		t.Fatalf("結束狀態遭心跳覆寫: got=%s want=COMPLETED", runs[0].Status)
+	}
+}
+
+// TestProcessAliveCurrentPID 確認跨平台行程存活偵測對自身 PID 與無效 PID 的行為一致
+func TestProcessAliveCurrentPID(t *testing.T) {
+	if !isProcessAlive(os.Getpid()) {
+		t.Errorf("自身 PID %d 應判定為存活", os.Getpid())
+	}
+	if isProcessAlive(0) || isProcessAlive(-1) {
+		t.Errorf("PID <= 0 不應判定為存活")
 	}
 }

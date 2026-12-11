@@ -25,6 +25,7 @@
     "binary": "codex",
     "exec_subcommand": "exec",
     "model_flag": "-m",
+    "json_flag": "--json",
     "sandbox_flag": "--sandbox",
     "resume_subcommand": "resume",
     "long_prompt": "stdin",
