@@ -62,8 +62,8 @@ func TestChoosePromptDelivery(t *testing.T) {
 		{"claude 超過門檻走 stdin", ad["claude"], long, `C:\bin\claude.exe`, deliverStdin},
 		{"codex exe 短 prompt 維持參數", ad["codex"], short, `C:\bin\codex.exe`, deliverArg},
 		{"codex 長 prompt 走 stdin", ad["codex"], long, `C:\bin\codex.exe`, deliverStdin},
-		{"codex.cmd 短 prompt 也走 stdin", ad["codex"], short, `D:\npm\codex.cmd`, deliverStdin},
-		{"副檔名大寫的批次檔", ad["codex"], short, `D:\npm\CODEX.BAT`, deliverStdin},
+		{"codex.cmd 短 prompt 也走 stdin", ad["codex"], short, `C:\bin\codex.cmd`, deliverStdin},
+		{"副檔名大寫的批次檔", ad["codex"], short, `C:\bin\CODEX.BAT`, deliverStdin},
 		{"agy 短 prompt 維持參數", ad["agy"], short, `C:\agy\agy.exe`, deliverArg},
 		{"agy 長 prompt 走暫存檔", ad["agy"], long, `C:\agy\agy.exe`, deliverFile},
 		{"未宣告 long_prompt 的 adapter 維持參數", AdapterConfig{PromptFlag: "-p"}, long, `x.exe`, deliverArg},
@@ -709,5 +709,46 @@ func TestLoadAdaptersAndResolveBinaryPath(t *testing.T) {
 	}
 	if got := resolveBinaryPath("definitely-nonexistent-agent-cli-xyz"); got != "definitely-nonexistent-agent-cli-xyz" {
 		t.Errorf("找不到執行檔時應原樣回傳名稱，got=%q", got)
+	}
+}
+
+// TestGetRunsDirsPrecedence 驗證註冊表目錄優先序：CALL_AGENT_RUNS_DIR > CALL_AGENT_HOME > os.UserCacheDir。
+func TestGetRunsDirsPrecedence(t *testing.T) {
+	// 1. CALL_AGENT_RUNS_DIR 具有最高優先序（直接指定 runs 根目錄）
+	directDir := filepath.Join(t.TempDir(), "custom-runs")
+	homeDir := t.TempDir()
+	t.Setenv("CALL_AGENT_RUNS_DIR", directDir)
+	t.Setenv("CALL_AGENT_HOME", homeDir)
+
+	base, active, history, err := getRunsDirs()
+	if err != nil {
+		t.Fatalf("getRunsDirs with CALL_AGENT_RUNS_DIR: %v", err)
+	}
+	if base != directDir || active != filepath.Join(directDir, "active") || history != filepath.Join(directDir, "history") {
+		t.Errorf("CALL_AGENT_RUNS_DIR 應優先於 CALL_AGENT_HOME，got base=%q active=%q history=%q", base, active, history)
+	}
+
+	// 2. 未設 CALL_AGENT_RUNS_DIR 時回退至 CALL_AGENT_HOME/runs
+	t.Setenv("CALL_AGENT_RUNS_DIR", "")
+	base, _, _, err = getRunsDirs()
+	if err != nil {
+		t.Fatalf("getRunsDirs with CALL_AGENT_HOME: %v", err)
+	}
+	wantHomeRuns := filepath.Join(homeDir, "runs")
+	if base != wantHomeRuns {
+		t.Errorf("expected %q, got %q", wantHomeRuns, base)
+	}
+
+	// 3. 兩者皆未設時回退至 os.UserCacheDir()/call-agent/runs
+	t.Setenv("CALL_AGENT_HOME", "")
+	base, _, _, err = getRunsDirs()
+	if err != nil {
+		t.Fatalf("getRunsDirs default: %v", err)
+	}
+	if cacheDir, cacheErr := os.UserCacheDir(); cacheErr == nil && cacheDir != "" {
+		wantDefault := filepath.Join(cacheDir, "call-agent", "runs")
+		if base != wantDefault {
+			t.Errorf("expected default %q, got %q", wantDefault, base)
+		}
 	}
 }

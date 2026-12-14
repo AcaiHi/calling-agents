@@ -124,7 +124,7 @@ call-agent --version
 實戰中跨檔重構與深入審查常超過 3 分鐘，舊預設導致超過一成的 Claude 任務被硬砍。現在預設給足 10 分鐘，超大型任務可直接傳 `-timeout 0` 不限時，萬一中途被停也能用 `call-agent resume -tag <tag>` 接續跑完。
 
 **Q：怎麼自訂註冊表目錄，避免跟其他工作區混在一起？**
-設定環境變數 `CALL_AGENT_HOME=/your/state/dir`，所有 `active/` 與 `history/` 紀錄就會自動寫進 `$CALL_AGENT_HOME/runs/`。
+預設儲存於系統使用者快取目錄（`os.UserCacheDir()/call-agent/runs`）；可設定環境變數 `CALL_AGENT_RUNS_DIR=/your/runs/dir` 直接指定註冊表目錄，或以 `CALL_AGENT_HOME=/your/state/dir` 寫入 `$CALL_AGENT_HOME/runs/`。
 
 **Q：目標 CLI 改版換了旗標名稱需要重編 Go 嗎？**
 多數情況不需要。直接修改 `references/adapters.json` 對應欄位即可生效。
@@ -135,7 +135,7 @@ call-agent --version
 
 ```text
 calling-agents/
-├── SKILL.md                  Agent 技能規範、授權邊界、完整路徑宣告與旗標速查
+├── SKILL.md                  Agent 技能規範、授權邊界、PATH 命令契約與旗標速查
 ├── README.md                 繁體中文說明（本檔）
 ├── README.en.md              English documentation
 ├── CHANGELOG.md              版本演進與實戰改動動機
@@ -159,20 +159,26 @@ calling-agents/
 
 ## 安裝
 
-### 方式一：直接下載預編譯執行檔（推薦）
+### 方式一：從 GitHub Releases 下載執行檔並加入 `PATH`（推薦）
 
-從 [GitHub Releases](https://github.com/AcaiHi/calling-agents/releases) 下載對應作業系統（Windows / macOS arm64 / macOS amd64 / Linux amd64）的執行檔，放置於本技能的 `bin/` 目錄並命名為 `call-agent.exe`（或 Unix 的 `call-agent`）。
+1. 從 [GitHub Releases](https://github.com/AcaiHi/calling-agents/releases) 下載對應作業系統（Windows / macOS arm64 / macOS amd64 / Linux amd64）的執行檔，重新命名為 `call-agent`（Windows 為 `call-agent.exe`），放入任一已在系統 `PATH` 中的目錄（例如 Linux/macOS 的 `~/.local/bin` 或 Windows 的 `%USERPROFILE%\bin`），並以 `call-agent --version` 確認生效。
+2. 將此 skill 放進你的 Agent 技能目錄（例如 `~/.claude/skills/calling-agents`）：
+   ```bash
+   git clone https://github.com/AcaiHi/calling-agents.git ~/.claude/skills/calling-agents
+   ```
 
-### 方式二：從原始碼編譯
+### 方式二：從原始碼編譯並安裝至 `PATH`
 
 需要 Go 1.24+，零外部依賴：
 
 ```bash
 git clone https://github.com/AcaiHi/calling-agents.git ~/.claude/skills/calling-agents
 cd ~/.claude/skills/calling-agents/src
-go build -ldflags "-s -w" -o ../bin/call-agent .
-# Windows PowerShell:
-# go build -ldflags "-s -w" -o ..\bin\call-agent.exe .
+
+# 編譯並安裝至 $(go env GOPATH)/bin（請確認該目錄已加入 PATH）
+go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)/bin/call-agent" .
+# Windows PowerShell：
+# go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)\bin\call-agent.exe" .
 ```
 
 同時確認本機已安裝並登入你想調度的目標 CLI（`claude`、`agy` 或 `codex`），開啟新對話後直接說「問問 claude，這個設計有什麼盲點」即可開始使用。

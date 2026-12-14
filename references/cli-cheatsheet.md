@@ -45,7 +45,7 @@
 ## 4. 管道輸入合併、長 Prompt 交付與 Git 檢查
 
 1. **管道輸入與 `-prompt` 自動合併**：
-   當使用 `cat diff.txt | "$EXE" -target claude -prompt "審查這份變更"` 時，`call-agent` 會同時保留 `-prompt` 指示與 STDIN 管道本文，自動組合成完整提示詞後再進行長 Prompt 交付判斷，不再丟棄管道內容。
+   當使用 `cat diff.txt | call-agent -target claude -prompt "審查這份變更"` 時，`call-agent` 會同時保留 `-prompt` 指示與 STDIN 管道本文，自動組合成完整提示詞後再進行長 Prompt 交付判斷，不再丟棄管道內容。
 2. **長 Prompt 自動改道**：
    Windows 整條命令列上限約 32K 字元（經 `cmd.exe` 的 `.cmd`/`.bat` 僅 8,191 字元），因此 `call-agent` 依 `adapters.json` 的 `long_prompt` 決定交付管道：
 
@@ -62,7 +62,7 @@
 
 ## 5. 任務治理與分區註冊表 (Task Lifecycle & Active/History Partition)
 
-`call-agent` 內建分區註冊表（預設 `~/.agents-hub/.runs/`，可透過環境變數 `CALL_AGENT_HOME` 覆寫為 `$CALL_AGENT_HOME/runs/`）：
+`call-agent` 內建分區註冊表（預設位於系統使用者快取目錄 `os.UserCacheDir()/call-agent/runs`，可透過環境變數 `CALL_AGENT_RUNS_DIR` 直接覆寫，或以 `CALL_AGENT_HOME` 覆寫為 `$CALL_AGENT_HOME/runs/`）：
 
 1. **活躍／歷史分區 (`active/` vs. `history/`)**：
    - 執行中任務寫入 `active/<id>.json`；工作區互斥鎖（`checkCollision`）與 `kill` 只掃描 `active/`，確保即使累積數千筆歷史紀錄，啟動檢查仍維持次毫秒級（實測 5,000 筆歷史下約 80 us/op）。
@@ -72,10 +72,10 @@
 3. **無鎖競爭心跳 (Race-Free Heartbeat)**：
    每 15 秒受 `sync.Mutex` 與 `sync.WaitGroup` 保護更新一次原子心跳檔，結束時先等心跳安全退出再寫入最終狀態，杜絕狀態覆寫競爭。
 4. **管理子指令**：
-   - `"$EXE" list`（或 `ps`）：檢視活躍與近期歷史任務，並自動收割已死 PID。
-   - `"$EXE" resume -tag <tag>`：從 `active/` 與 `history/` 定位最新紀錄並一鍵續跑。
-   - `"$EXE" kill -tag <tag> | -pid <pid> | --all`：跨平台終止行程樹（Windows 用 `taskkill /F /T`，Unix 用 process group `SIGKILL`）。
-   - `"$EXE" prune [-keep 200] [-legacy=true]`：手動清理歷史與舊版扁平 `.runs/*.json`。
+   - `call-agent list`（或 `ps`）：檢視活躍與近期歷史任務，並自動收割已死 PID。
+   - `call-agent resume -tag <tag>`：從 `active/` 與 `history/` 定位最新紀錄並一鍵續跑。
+   - `call-agent kill -tag <tag> | -pid <pid> | --all`：跨平台終止行程樹（Windows 用 `taskkill /F /T`，Unix 用 process group `SIGKILL`）。
+   - `call-agent prune [-keep 200] [-legacy=true]`：手動清理歷史與舊版扁平 `.runs/*.json`。
 
 ---
 

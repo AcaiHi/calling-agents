@@ -98,7 +98,7 @@ call-agent prune -keep 200
 call-agent --version
 ```
 
-Set `CALL_AGENT_HOME=/custom/dir` to override the task registry directory (`$CALL_AGENT_HOME/runs/`).
+Task registry files default to `os.UserCacheDir()/call-agent/runs`. Set `CALL_AGENT_RUNS_DIR=/custom/runs` to override the registry directory directly (or `CALL_AGENT_HOME=/custom/dir` for `$CALL_AGENT_HOME/runs/`).
 
 ---
 
@@ -106,7 +106,7 @@ Set `CALL_AGENT_HOME=/custom/dir` to override the task registry directory (`$CAL
 
 ```text
 calling-agents/
-├── SKILL.md                  Agent skill contract, consent rules, full-path setup & flag table
+├── SKILL.md                  Agent skill contract, consent rules, PATH CLI contract & flag table
 ├── README.md                 Traditional Chinese documentation
 ├── README.en.md              English documentation (this file)
 ├── CHANGELOG.md              Release history and forensic rationale
@@ -130,20 +130,26 @@ calling-agents/
 
 ## Installation
 
-### Option 1: Prebuilt Binaries (Recommended)
+### Option 1: Prebuilt Binary on `PATH` (Recommended)
 
-Download the prebuilt binary for your OS/architecture (`windows-amd64`, `darwin-arm64`, `darwin-amd64`, `linux-amd64`) from [GitHub Releases](https://github.com/AcaiHi/calling-agents/releases) and place it in `bin/call-agent` (or `bin/call-agent.exe` on Windows).
+1. Download the prebuilt binary for your OS/architecture (`windows-amd64`, `darwin-arm64`, `darwin-amd64`, `linux-amd64`) from [GitHub Releases](https://github.com/AcaiHi/calling-agents/releases), rename it to `call-agent` (`call-agent.exe` on Windows), place it in a directory on your `PATH` (such as `~/.local/bin` on macOS/Linux or `%USERPROFILE%\bin` on Windows), and verify with `call-agent --version`.
+2. Clone the skill into your agent skills directory:
+   ```bash
+   git clone https://github.com/AcaiHi/calling-agents.git ~/.claude/skills/calling-agents
+   ```
 
-### Option 2: Build from Source
+### Option 2: Build from Source into `PATH`
 
 Requires Go 1.24+ with zero external dependencies:
 
 ```bash
 git clone https://github.com/AcaiHi/calling-agents.git ~/.claude/skills/calling-agents
 cd ~/.claude/skills/calling-agents/src
-go build -ldflags "-s -w" -o ../bin/call-agent .
+
+# Build directly into $(go env GOPATH)/bin (ensure it is on your PATH)
+go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)/bin/call-agent" .
 # Windows PowerShell:
-# go build -ldflags "-s -w" -o ..\bin\call-agent.exe .
+# go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)\bin\call-agent.exe" .
 ```
 
 Ensure at least one target CLI (`claude`, `agy`, or `codex`) is installed and authenticated, open a fresh agent session, and ask "Ask Claude to review this design for blind spots."

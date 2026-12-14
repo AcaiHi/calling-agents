@@ -7,13 +7,9 @@ description: 以非互動模式呼叫其他 Coding Agent CLI，包含 Antigravit
 
 採用 Unix 哲學設計：**「Do one thing and do it well」**。原生 Go 1.24 核心執行檔（零依賴、毫秒級啟動、跨 Windows / macOS / Linux）負責參數轉譯、管道與長 Prompt 交付、工作區互斥鎖、心跳追蹤與逾時控管；各 CLI 旗標與特性拆至 `references/`，協作模式拆至 `examples/`。
 
-## 執行檔位置（勿用相對路徑 `bin/call-agent.exe`）
+## 執行前提
 
-代理人工作目錄通常在專案根目錄而非本技能目錄，請一律以完整路徑呼叫：
-- **PowerShell (Windows)**：`$EXE = "$HOME\.agents-hub\skills\calling-agents\bin\call-agent.exe"`（若未安裝 `.agents-hub`，改用 `"$HOME\.claude\skills\calling-agents\bin\call-agent.exe"`）
-- **Bash / macOS / Linux**：`EXE="$HOME/.claude/skills/calling-agents/bin/call-agent"`（Git Bash on Windows 為 `call-agent.exe`）
-
-若本機尚無編譯檔，於本技能 `src/` 目錄執行 `go build -ldflags "-s -w" -o ../bin/call-agent.exe .`（Unix 為 `../bin/call-agent`）。
+本技能假設 `call-agent` 已安裝於系統 `PATH`；若尚未安裝，請見 [README.md](README.md) 安裝指南。
 
 ---
 
@@ -48,19 +44,19 @@ description: 以非互動模式呼叫其他 Coding Agent CLI，包含 Antigravit
 
 ```bash
 # 基本呼叫（預設自動帶入免確認與 600 秒逾時）
-"$EXE" -target claude -prompt "請檢查此函式的邊界條件..."
+call-agent -target claude -prompt "請檢查此函式的邊界條件..."
 
 # 管道輸入長文本（-prompt 與管道內容會自動合併，超過 8 KB 自動轉 stdin / 暫存檔）
-cat diff.txt | "$EXE" -target claude -tag "pr-review" -prompt "進行代碼審查並列出高風險項目"
+cat diff.txt | call-agent -target claude -tag "pr-review" -prompt "進行代碼審查並列出高風險項目"
 
 # 指定標籤、模型與長工時無逾時限制
-"$EXE" -target agy -tag "refactor-auth" -cwd "/path/to/project" -timeout 0 -prompt "重構驗證模組"
+call-agent -target agy -tag "refactor-auth" -cwd "/path/to/project" -timeout 0 -prompt "重構驗證模組"
 
 # 觀測、斷點續跑、終止與清理
-"$EXE" list
-"$EXE" resume -tag "refactor-auth"
-"$EXE" kill -tag "refactor-auth"
-"$EXE" prune -keep 200
+call-agent list
+call-agent resume -tag "refactor-auth"
+call-agent kill -tag "refactor-auth"
+call-agent prune -keep 200
 ```
 
 ---

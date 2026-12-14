@@ -85,7 +85,7 @@
     "change_type": "prune",
     "eval_method": "ablation",
     "target": "SKILL.md, references/cli-cheatsheet.md, examples/*.md",
-    "scenario": "Zero-context Fresh Eval (independent runner `ca-fresh-eval`, CWD=`D:\\Project\\demo-app`) comparing Baseline `v1.0.0` `SKILL.md` vs. Candidate `v1.2.0` `SKILL.md` across all 5 scenarios in `evals/evals.json` (Q1 direct call, Q2 piped diff, Q3 list+resume unlimited timeout, Q4 proactive second opinion guardrail, Q5 negative trigger).",
+    "scenario": "Zero-context Fresh Eval (independent runner `ca-fresh-eval`, CWD=`/path/to/demo-app`) comparing Baseline `v1.0.0` `SKILL.md` vs. Candidate `v1.2.0` `SKILL.md` across all 5 scenarios in `evals/evals.json` (Q1 direct call, Q2 piped diff, Q3 list+resume unlimited timeout, Q4 proactive second opinion guardrail, Q5 negative trigger).",
     "edge_case": false,
     "assertions": [
       "Zero redundant confirmation prompts on explicit user instructions (Q1-Q3)",

@@ -5,11 +5,9 @@
 
 ## 管道指令 (Pipeline)
 
-先設定 `$EXE` 為 `call-agent` 完整路徑（參閱 `SKILL.md`）：
-
 ```bash
 # 將目標原始碼透過管道交給外部 Agent 專門找碴寫測試
-cat parser.go | "$EXE" -target claude -tag "redteam-test" -prompt "請為這段代碼設計 5 個極端破壞性測試..."
+cat parser.go | call-agent -target claude -tag "redteam-test" -prompt "請為這段代碼設計 5 個極端破壞性測試..."
 ```
 
 ## 代理人提示詞食譜 (Prompt Recipe)
