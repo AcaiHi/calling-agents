@@ -4,6 +4,18 @@
 
 ---
 
+## [1.2.1] - 2026-12-14
+
+接入跨倉庫靜態品質守門員 `AcaiHi/skill-ci`（`skill-hygiene.yml@v1`）並全面升級預設註冊表路徑與文件為跨平台無耦合架構（[#9](https://github.com/AcaiHi/calling-agents/issues/9)）。
+
+### Changed
+- **跨平台預設註冊表路徑**：將 `src/main.go` 預設 runs 目錄從寫死的個人中樞路徑升級為標準 `os.UserCacheDir()/call-agent/runs`，並新增 `CALL_AGENT_RUNS_DIR` 環境變數直接覆寫（同時保留 `CALL_AGENT_HOME` 向後相容）與優先序回歸測試 `TestGetRunsDirsPrecedence`。
+- **移除多餘引擎路徑 fallback**：刪除 `loadAdapters()` 中硬編碼的 `.gemini` 路徑回退（已具備 `os.Executable()` 相鄰查找與內嵌 `defaultAdaptersJSON`）。
+- **CI 接入 `hygiene` 品質閘道**：於 `.github/workflows/ci.yml` 新增獨立 `hygiene` job。
+- **跨平台 `PATH` 命令契約與測試路徑中立化**：移除 `SKILL.md`、`references/cli-cheatsheet.md` 與 `examples/*.md` 的 `$EXE` 探測樣板，改以 `call-agent` 直接呼叫，更新 `README.md` / `README.en.md` 安裝至 `PATH` 指南，並清理 `evals/eval-record.json` 與 `src/main_test.go` 中的本機磁碟範例路徑。
+
+---
+
 ## [1.2.0] - 2026-12-11
 
 基於 **6,356 筆真實生產執行紀錄（38.49 MB）** 與 89 個跨引擎實戰對話的深度取證結果，對 Go 核心進行安全性、效能、跨平台相容性與文件一致性的全面硬化。

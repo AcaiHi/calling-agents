@@ -110,19 +110,26 @@ func truncateRunes(s string, max int) string {
 }
 
 // getRunsDirs 回傳註冊表根目錄、活躍任務目錄 active/ 與歷史紀錄目錄 history/。
+// 優先順序：CALL_AGENT_RUNS_DIR > CALL_AGENT_HOME/runs > os.UserCacheDir()/call-agent/runs。
 func getRunsDirs() (string, string, string, error) {
 	var base string
-	if override := strings.TrimSpace(os.Getenv("CALL_AGENT_HOME")); override != "" {
+	if override := strings.TrimSpace(os.Getenv("CALL_AGENT_RUNS_DIR")); override != "" {
+		base = override
+	} else if override := strings.TrimSpace(os.Getenv("CALL_AGENT_HOME")); override != "" {
 		base = filepath.Join(override, "runs")
 	} else {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			home = os.Getenv("USERPROFILE")
+		cacheDir, err := os.UserCacheDir()
+		if err != nil || strings.TrimSpace(cacheDir) == "" {
+			home, homeErr := os.UserHomeDir()
+			if homeErr != nil {
+				home = os.Getenv("USERPROFILE")
+			}
+			if home == "" {
+				return "", "", "", fmt.Errorf("cannot determine user cache or home directory")
+			}
+			cacheDir = filepath.Join(home, ".cache")
 		}
-		if home == "" {
-			return "", "", "", fmt.Errorf("cannot determine user home directory")
-		}
-		base = filepath.Join(home, ".agents-hub", ".runs")
+		base = filepath.Join(cacheDir, "call-agent", "runs")
 	}
 	activeDir := filepath.Join(base, "active")
 	historyDir := filepath.Join(base, "history")
@@ -535,10 +542,6 @@ func loadAdapters() (map[string]AdapterConfig, error) {
 	}
 
 	candidatePaths = append(candidatePaths, filepath.Join("references", "adapters.json"))
-
-	if home, err := os.UserHomeDir(); err == nil {
-		candidatePaths = append(candidatePaths, filepath.Join(home, ".gemini", "config", "skills", "calling-agents", "references", "adapters.json"))
-	}
 
 	var data []byte
 	for _, p := range candidatePaths {

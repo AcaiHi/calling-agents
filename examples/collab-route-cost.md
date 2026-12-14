@@ -5,11 +5,9 @@
 
 ## 管道指令 (Pipeline)
 
-先設定 `$EXE` 為 `call-agent` 完整路徑（參閱 `SKILL.md`）：
-
 ```bash
 # 管道輸入長文本（-prompt 與 STDIN 會自動合併，超過 8 KB 自動轉安全交付管道）
-cat raw_log.txt | "$EXE" -target agy -model "<fast-model>" -prompt "整理成標準 JSON 陣列"
+cat raw_log.txt | call-agent -target agy -model "<fast-model>" -prompt "整理成標準 JSON 陣列"
 ```
 
 ## 代理人提示詞食譜 (Prompt Recipe)
