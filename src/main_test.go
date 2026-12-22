@@ -752,3 +752,179 @@ func TestGetRunsDirsPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func isValidUUIDv4(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		case 14:
+			if c != '4' {
+				return false
+			}
+		case 19:
+			if c != '8' && c != '9' && c != 'a' && c != 'b' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// TestNewUUIDv4 驗證純標準庫 UUID v4 格式與唯一性。
+func TestNewUUIDv4(t *testing.T) {
+	seen := make(map[string]bool, 100)
+	for i := 0; i < 100; i++ {
+		u, err := newUUIDv4()
+		if err != nil {
+			t.Fatalf("newUUIDv4: %v", err)
+		}
+		if !isValidUUIDv4(u) {
+			t.Fatalf("invalid UUID v4 format: %q", u)
+		}
+		if seen[u] {
+			t.Fatalf("duplicate UUID generated: %q", u)
+		}
+		seen[u] = true
+	}
+}
+
+// TestSessionIDArgsAndExplicitOverrides 驗證 --session-id / --resume 組裝與 raw-args 顯式覆寫保護。
+func TestSessionIDArgsAndExplicitOverrides(t *testing.T) {
+	ad := testAdapters(t)
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const sampleID = "11111111-2222-4333-8444-555555555555"
+
+	// 1. 新啟動 claude 帶 sessionID -> --session-id <uuid>
+	got := buildCommandArgsWithSession(ad["claude"], "sonnet", repo, "", true, false, false, sampleID)
+	want := []string{"--session-id", sampleID, "--dangerously-skip-permissions", "--model", "sonnet"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("claude init with sessionID: got=%q want=%q", got, want)
+	}
+
+	// 2. resume claude 帶 sessionID -> --resume <uuid>（取代 -c）
+	got = buildCommandArgsWithSession(ad["claude"], "sonnet", repo, "", true, true, false, sampleID)
+	want = []string{"--resume", sampleID, "--dangerously-skip-permissions", "--model", "sonnet"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("claude resume with sessionID: got=%q want=%q", got, want)
+	}
+
+	// 3. 顯式 -raw-args 帶 --resume / --session-id / -c（含 = 語法）不重複注入
+	for _, raw := range []string{
+		"--resume " + sampleID,
+		"--resume=" + sampleID,
+		"-r " + sampleID,
+		"--session-id " + sampleID,
+		"--session-id=" + sampleID,
+	} {
+		expID, hasSess, hasRes, _ := extractExplicitSessionFlag(raw, ad["claude"])
+		if expID != sampleID || (!hasSess && !hasRes) {
+			t.Errorf("extractExplicitSessionFlag(%q): got id=%q hasSess=%v hasRes=%v", raw, expID, hasSess, hasRes)
+		}
+		initArgs := buildCommandArgsWithSession(ad["claude"], "", repo, raw, false, false, false, "99999999-8888-4777-8666-555555555555")
+		for _, a := range initArgs {
+			if a == "99999999-8888-4777-8666-555555555555" {
+				t.Errorf("raw-args %q should suppress auto session_id injection: %q", raw, initArgs)
+			}
+		}
+	}
+	resOverride := buildCommandArgsWithSession(ad["claude"], "", repo, "--resume "+sampleID, false, true, false, "99999999-8888-4777-8666-555555555555")
+	if strings.Contains(strings.Join(resOverride, " "), "-c") || strings.Contains(strings.Join(resOverride, " "), "99999999") {
+		t.Errorf("resume with explicit --resume raw-args should not inject -c or old id: %q", resOverride)
+	}
+	initCont := buildCommandArgsWithSession(ad["claude"], "", repo, "-c", false, false, false, sampleID)
+	if strings.Contains(strings.Join(initCont, " "), "--session-id") {
+		t.Errorf("explicit -c in raw-args should suppress --session-id injection: %q", initCont)
+	}
+
+	// 4. agy / codex 未宣告 session_id_flag -> 不受影響
+	agyInit := buildCommandArgsWithSession(ad["agy"], "", repo, "", false, false, false, sampleID)
+	if strings.Contains(strings.Join(agyInit, " "), sampleID) {
+		t.Errorf("agy should not inject session_id without session_id_flag: %q", agyInit)
+	}
+	codexRes := buildCommandArgsWithSession(ad["codex"], "", repo, "", false, true, false, sampleID)
+	if !reflect.DeepEqual(codexRes, []string{"exec", "resume", "--last"}) {
+		t.Errorf("codex resume without resume_flag should stay exec resume --last: %q", codexRes)
+	}
+}
+
+// TestParallelClaudeSessionResumeIsolation 透過真實子行程驗證同目錄並行 -force 任務各自綁定獨立 UUID，
+// 續跑與二次續跑皆精確使用原 UUID 而非 -c。
+func TestParallelClaudeSessionResumeIsolation(t *testing.T) {
+	t.Setenv("CALL_AGENT_HOME", t.TempDir())
+	workDir := t.TempDir()
+	withHelperCommandFactory(t, "echo")
+
+	var outA, outB, errBuf bytes.Buffer
+	if rc, err := executeAgent("fig-a", "claude", "", workDir, "draw A", "", 30, true, true, false, false, &outA, &errBuf); rc != 0 || err != nil {
+		t.Fatalf("fig-a failed: rc=%d err=%v", rc, err)
+	}
+	if rc, err := executeAgent("fig-b", "claude", "", workDir, "draw B", "", 30, true, true, false, false, &outB, &errBuf); rc != 0 || err != nil {
+		t.Fatalf("fig-b failed: rc=%d err=%v", rc, err)
+	}
+
+	runA, err := resolveResumeTarget("fig-a")
+	if err != nil {
+		t.Fatalf("resolve fig-a: %v", err)
+	}
+	runB, err := resolveResumeTarget("fig-b")
+	if err != nil {
+		t.Fatalf("resolve fig-b: %v", err)
+	}
+	if !isValidUUIDv4(runA.SessionID) || !isValidUUIDv4(runB.SessionID) {
+		t.Fatalf("expected valid UUIDv4 session IDs, got A=%q B=%q", runA.SessionID, runB.SessionID)
+	}
+	if runA.SessionID == runB.SessionID {
+		t.Fatalf("parallel tasks collided on same session ID: %q", runA.SessionID)
+	}
+	if !strings.Contains(outA.String(), "--session-id "+runA.SessionID) {
+		t.Errorf("fig-a missing --session-id arg: %q", outA.String())
+	}
+	if !strings.Contains(outB.String(), "--session-id "+runB.SessionID) {
+		t.Errorf("fig-b missing --session-id arg: %q", outB.String())
+	}
+
+	// Resume fig-a -> must pass --resume <uuidA>, NOT -c or --session-id, and persist uuidA for chained resume
+	time.Sleep(5 * time.Millisecond)
+	var resOut bytes.Buffer
+	if rc, err := executeAgentWithSession("fig-a", "claude", "", workDir, "continue A", "", 30, true, true, true, false, runA.SessionID, &resOut, &errBuf); rc != 0 || err != nil {
+		t.Fatalf("resume fig-a failed: rc=%d err=%v", rc, err)
+	}
+	if !strings.Contains(resOut.String(), "--resume "+runA.SessionID) {
+		t.Errorf("resume fig-a did not use --resume %s: %q", runA.SessionID, resOut.String())
+	}
+	if strings.Contains(resOut.String(), " -c ") || strings.Contains(resOut.String(), "ARGS=-c ") || strings.Contains(resOut.String(), "--session-id") {
+		t.Errorf("resume fig-a should not pass -c or --session-id: %q", resOut.String())
+	}
+	runA2, err := resolveResumeTarget("fig-a")
+	if err != nil || runA2.SessionID != runA.SessionID {
+		t.Fatalf("chained resume lost fig-a session_id: got=%q want=%q err=%v", runA2.SessionID, runA.SessionID, err)
+	}
+
+	// Explicit -raw-args "--resume <custom>" records custom ID without injecting --session-id
+	const customID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	var rawOut bytes.Buffer
+	if rc, err := executeAgent("fig-raw", "claude", "", workDir, "resume raw", "--resume "+customID, 30, true, true, false, false, &rawOut, &errBuf); rc != 0 || err != nil {
+		t.Fatalf("fig-raw failed: rc=%d err=%v", rc, err)
+	}
+	if strings.Contains(rawOut.String(), "--session-id") || !strings.Contains(rawOut.String(), "--resume "+customID) {
+		t.Errorf("fig-raw args unexpected: %q", rawOut.String())
+	}
+	runRaw, err := resolveResumeTarget("fig-raw")
+	if err != nil || runRaw.SessionID != customID {
+		t.Fatalf("fig-raw did not persist explicit session_id: got=%q want=%q err=%v", runRaw.SessionID, customID, err)
+	}
+}

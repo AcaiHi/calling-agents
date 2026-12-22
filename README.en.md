@@ -90,7 +90,7 @@ git diff main | call-agent -target claude -tag "pr-review" -prompt "Find logic b
 # Custom workspace, tag, and unlimited timeout for long tasks
 call-agent -target agy -tag "refactor-auth" -cwd "/path/to/project" -timeout 0 -prompt "Refactor auth module"
 
-# Inspect tasks, resume from checkpoint, kill process tree, prune history
+# Inspect tasks, resume from checkpoint (claude binds a per-tag session_id UUID), kill process tree, prune history
 call-agent list
 call-agent resume -tag "refactor-auth"
 call-agent kill -tag "refactor-auth"
@@ -147,9 +147,9 @@ git clone https://github.com/AcaiHi/calling-agents.git ~/.claude/skills/calling-
 cd ~/.claude/skills/calling-agents/src
 
 # Build directly into $(go env GOPATH)/bin (ensure it is on your PATH)
-go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)/bin/call-agent" .
+go build -ldflags "-s -w -X main.version=v1.3.0" -o "$(go env GOPATH)/bin/call-agent" .
 # Windows PowerShell:
-# go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)\bin\call-agent.exe" .
+# go build -ldflags "-s -w -X main.version=v1.3.0" -o "$(go env GOPATH)\bin\call-agent.exe" .
 ```
 
 Ensure at least one target CLI (`claude`, `agy`, or `codex`) is installed and authenticated, open a fresh agent session, and ask "Ask Claude to review this design for blind spots."

@@ -4,6 +4,17 @@
 
 ---
 
+## [1.3.0] - 2026-12-23
+
+為 `claude` 任務新增每標籤獨立 `session_id` UUID 綁定與精確 `--resume <session_id>` 續跑轉譯，根治同工作目錄並行 `-force` 任務逾時後 `resume -tag` 誤撞 `-c` 導致對話串台的問題（[#13](https://github.com/AcaiHi/calling-agents/issues/13)）。
+
+### Added
+- **每標籤 Session UUID 自動綁定（`src/main.go`、`references/adapters.json`）**：`AdapterConfig` 新增選填 `session_id_flag`（`claude` 預設為 `--session-id`），`TaskRun` 新增 `session_id` 欄位；啟動新任務時以純 Go 標準庫 `crypto/rand` 產生 RFC 4122 v4 UUID 寫入註冊表，零第三方依賴。
+- **精確斷點續跑與防衝突保護**：`call-agent resume -tag <tag>` 命中含 `session_id` 的紀錄時，優先轉譯為 `--resume <session_id>` 並沿用同一 ID 支援連續多次續跑；若 `-raw-args` 已顯式帶入 `--session-id`、`--resume`/`-r` 或 `-c`/`--continue`，自動略過注入避免旗標衝突；升級前無 `session_id` 的舊紀錄則優雅回退 `-c` 並印出 stderr 提示。
+- **回歸測試與文件更新（`src/main_test.go`、`SKILL.md`、`references/cli-cheatsheet.md`、`evals/`）**：新增 UUID 格式／唯一性、同目錄並行 `-force` 雙任務獨立續跑、連鎖續跑、舊紀錄回退與顯式 `-raw-args` 覆寫測試；並於 `SKILL.md` 提醒高推理深度任務啟動時即帶入 `-timeout 0`。
+
+---
+
 ## [1.2.1] - 2026-12-14
 
 接入跨倉庫靜態品質守門員 `AcaiHi/skill-ci`（`skill-hygiene.yml@v1`）並全面升級預設註冊表路徑與文件為跨平台無耦合架構（[#9](https://github.com/AcaiHi/calling-agents/issues/9)）。

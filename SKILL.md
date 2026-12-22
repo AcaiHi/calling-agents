@@ -35,12 +35,14 @@ description: 以非互動模式呼叫其他 Coding Agent CLI，包含 Antigravit
 | `-danger` | `true` | 自動帶入目標 CLI 的免確認旗標（可傳 `-danger=false` 關閉） |
 | `-json` | `false` | 要求目標 CLI 輸出結構化 JSON |
 | `-c` | `false` | 接續該工作區最近一次對話（`agy`/`claude` 用 `-c`，`codex` 用 `exec resume --last`） |
-| `-raw-args "<flags>"` | 空 | 原生旗標直通（如 `"--effort high --output-format json"`） |
+| `-raw-args "<flags>"` | 空 | 原生旗標直通（如 `"--effort high --output-format json"`；若自行帶入 `--resume`/`-r`/`--session-id`/`-c`/`--continue`，不會再自動注入） |
 | `list` / `ps` | — | 檢視活躍中與近期歷史任務（PID、標籤、狀態、耗時、心跳） |
-| `resume -tag <tag> [-timeout <sec>]` | — | 依標籤接續已中斷或完成的任務（支援 `-timeout 0` 不限時、`-prompt` 與 `-force`） |
+| `resume -tag <tag> [-timeout <sec>] [-prompt "<text>"] [-force]` | — | 依標籤接續已中斷或完成的任務（支援 `-timeout 0` 不限時；`claude` 啟動時會自動綁定專屬 `session_id` UUID，`resume` 優先轉譯為 `--resume <session_id>` 避免同目錄並行 `-c` 串台；舊紀錄無 UUID 時回退 `-c`） |
 | `kill -tag <tag> \| -pid <pid> \| --all` | — | 終止活躍任務行程樹 |
 | `prune [-keep 200] [-legacy=true]` | — | 清理過量歷史紀錄與舊版扁平 `.runs/*.json` |
 | `--version` / `version` | — | 印出目前版本號 |
+
+> 高推理深度任務（例如 Opus High 繪製大型圖表或大範圍重構）建議一開始即傳入 `-timeout 0`，避免在預設 `600` 秒門檻遭中斷。
 
 ```bash
 # 基本呼叫（預設自動帶入免確認與 600 秒逾時）

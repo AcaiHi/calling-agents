@@ -17,6 +17,7 @@
     "model_flag": "--model",
     "json_flag": "--output-format json",
     "continue_flag": "-c",
+    "session_id_flag": "--session-id",
     "resume_flag": "--resume",
     "permission_skip": "--dangerously-skip-permissions",
     "long_prompt": "stdin"

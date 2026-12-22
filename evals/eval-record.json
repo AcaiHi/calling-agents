@@ -133,5 +133,32 @@
     },
     "verdict": "ship",
     "rationale": "Brings documentation, visual architecture artifacts, and bilingual onboarding up to open-source showcase quality."
+  },
+  {
+    "id": "EV-06",
+    "hypothesis_id": "C6-SESSION-UUID-PER-TAG",
+    "change_type": "fix",
+    "eval_method": "regression",
+    "target": "src/main.go, src/main_test.go, references/adapters.json, SKILL.md, references/cli-cheatsheet.md",
+    "scenario": "Launch two parallel claude tasks (fig-a, fig-b) with -force in the same cwd, simulate interruption, and run resume -tag fig-a; plus test explicit -raw-args overrides, legacy record fallback, and Fresh-Context Eval with a natural user query (no leaked flags).",
+    "edge_case": true,
+    "assertions": [
+      "Each new claude launch generates a distinct RFC 4122 v4 UUID, passes --session-id <uuid>, and persists session_id in TaskRun JSON",
+      "resume -tag fig-a emits --resume <uuid_a> instead of -c, persists uuid_a for chained resumes, and does not collide with fig-b",
+      "Explicit -raw-args (--resume/-r/--session-id/-c/--continue, including = syntax) suppress duplicate injection and record explicit IDs",
+      "Fresh-context subagent specifies -force, -timeout 0 upfront, resume -tag fig-a, and safe legacy UUID recovery without reading src/"
+    ],
+    "baseline_result": {
+      "status": "fail",
+      "steps": 3,
+      "notes": "Baseline v1.2.1 stored no session_id on TaskRun and unconditionally emitted -c on claude resume, colliding parallel tasks in the same cwd onto the most recent conversation; SKILL.md gave no upfront -timeout 0 tip for heavy reasoning runs."
+    },
+    "candidate_result": {
+      "status": "pass",
+      "steps": 1,
+      "notes": "TestNewUUIDv4, TestSessionIDArgsAndExplicitOverrides, TestParallelClaudeSessionResumeIsolation, and all 17 existing tests passed under go test -race (0 races, 0 failures). Fresh-context research subagent passed all assertions opening only SKILL.md + adapters.json + cli-cheatsheet.md + collab-resume-handoff.md and surfaced -prompt/-force table visibility and legacy command completeness nits, both fixed immediately."
+    },
+    "verdict": "ship",
+    "rationale": "Fixes parallel same-cwd resume collisions cleanly using stdlib crypto/rand with zero external dependencies while preserving legacy -c compatibility."
   }
 ]

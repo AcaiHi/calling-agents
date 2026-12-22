@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -36,6 +37,7 @@ type AdapterConfig struct {
 	ConversationFlag string `json:"conversation_flag"`
 	ExecSubcommand   string `json:"exec_subcommand"`
 	SandboxFlag      string `json:"sandbox_flag"`
+	SessionIDFlag    string `json:"session_id_flag,omitempty"`
 	ResumeFlag       string `json:"resume_flag"`
 	ResumeSubcommand string `json:"resume_subcommand"`
 	PermissionSkip   string `json:"permission_skip"`
@@ -55,6 +57,7 @@ type TaskRun struct {
 	PID       int       `json:"pid"`
 	Target    string    `json:"target"`
 	Model     string    `json:"model,omitempty"`
+	SessionID string    `json:"session_id,omitempty"`
 	Cwd       string    `json:"cwd"`
 	Prompt    string    `json:"prompt"`
 	StartTime time.Time `json:"start_time"`
@@ -83,6 +86,7 @@ const defaultAdaptersJSON = `{
     "model_flag": "--model",
     "json_flag": "--output-format json",
     "continue_flag": "-c",
+    "session_id_flag": "--session-id",
     "resume_flag": "--resume",
     "permission_skip": "--dangerously-skip-permissions",
     "long_prompt": "stdin"
@@ -529,8 +533,17 @@ func handleResume(args []string) {
 		handoffPrompt = "前次執行意外中斷。請先檢查目前工作區中的代碼修改與進度，接續完成先前未完之任務。"
 	}
 
-	fmt.Printf("Resuming task [%s] (Target: %s, Cwd: %s)...\n", *tag, targetRun.Target, targetRun.Cwd)
-	runAgent(*tag, targetRun.Target, targetRun.Model, targetRun.Cwd, handoffPrompt, *rawArgs, *timeoutSec, *danger, *force, true, false)
+	if targetRun.SessionID != "" {
+		fmt.Printf("Resuming task [%s] (Target: %s, Session: %s, Cwd: %s)...\n", *tag, targetRun.Target, targetRun.SessionID, targetRun.Cwd)
+	} else {
+		if adapters, adErr := loadAdapters(); adErr == nil {
+			if ad, ok := adapters[targetRun.Target]; ok && ad.SessionIDFlag != "" && ad.ResumeFlag != "" {
+				fmt.Fprintf(os.Stderr, "Warning: task [%s] has no bound session_id (legacy run); falling back to workspace continue (-c).\n", *tag)
+			}
+		}
+		fmt.Printf("Resuming task [%s] (Target: %s, Cwd: %s)...\n", *tag, targetRun.Target, targetRun.Cwd)
+	}
+	runAgentWithSession(*tag, targetRun.Target, targetRun.Model, targetRun.Cwd, handoffPrompt, *rawArgs, *timeoutSec, *danger, *force, true, false, targetRun.SessionID)
 }
 
 func loadAdapters() (map[string]AdapterConfig, error) {
@@ -704,19 +717,98 @@ func combinePromptAndStdin(flagPrompt, stdinData string) string {
 	}
 }
 
-// buildCommandArgs 依 adapter 宣告組裝除 prompt 以外的 CLI 參數，支援 claude/agy 的 -c 與 codex 的 exec resume --last。
+// newUUIDv4 使用標準庫 crypto/rand 產生 RFC 4122 v4 UUID（零第三方依賴）。
+func newUUIDv4() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// extractExplicitSessionFlag 檢查 -raw-args 是否已顯式帶入 session/resume/continue 旗標。
+// 若帶入 --session-id 或 --resume/-r（支援空白與 = 兩種語法），一併擷取其值避免重複注入或衝突。
+func extractExplicitSessionFlag(rawArgs string, adapter AdapterConfig) (explicitID string, hasSession bool, hasResume bool, hasContinue bool) {
+	tokens := strings.Fields(rawArgs)
+	matchVal := func(tok string, flagName string, idx int) (matched bool, val string) {
+		if flagName == "" {
+			return false, ""
+		}
+		if tok == flagName {
+			if idx+1 < len(tokens) && !strings.HasPrefix(tokens[idx+1], "-") {
+				return true, tokens[idx+1]
+			}
+			return true, ""
+		}
+		if strings.HasPrefix(tok, flagName+"=") {
+			return true, strings.TrimPrefix(tok, flagName+"=")
+		}
+		return false, ""
+	}
+	for i, tok := range tokens {
+		if m, v := matchVal(tok, adapter.SessionIDFlag, i); m {
+			hasSession = true
+			if v != "" {
+				explicitID = v
+			}
+			continue
+		}
+		if m, v := matchVal(tok, adapter.ResumeFlag, i); m {
+			hasResume = true
+			if v != "" {
+				explicitID = v
+			}
+			continue
+		}
+		if adapter.ResumeFlag == "--resume" {
+			if m, v := matchVal(tok, "-r", i); m {
+				hasResume = true
+				if v != "" {
+					explicitID = v
+				}
+				continue
+			}
+		}
+		if tok == "-c" || tok == "--continue" || (adapter.ContinueFlag != "" && tok == adapter.ContinueFlag) {
+			hasContinue = true
+		}
+	}
+	return explicitID, hasSession, hasResume, hasContinue
+}
+
+// buildCommandArgs 依 adapter 宣告組裝除 prompt 以外的 CLI 參數（未指定 sessionID 時維持既有 -c / exec resume --last 行為）。
 func buildCommandArgs(adapter AdapterConfig, model, workDir, rawArgs string, danger, isResume, jsonOut bool) []string {
+	return buildCommandArgsWithSession(adapter, model, workDir, rawArgs, danger, isResume, jsonOut, "")
+}
+
+// buildCommandArgsWithSession 依 adapter 宣告組裝 CLI 參數：
+//   - isResume=true 且帶有 sessionID 且 adapter 支援 resume_flag：優先轉譯為 <resume_flag> <sessionID>
+//   - isResume=false 且帶有 sessionID 且 adapter 支援 session_id_flag：自動帶入 <session_id_flag> <sessionID>
+//   - raw-args 已顯式包含衝突旗標時不重複注入。
+func buildCommandArgsWithSession(adapter AdapterConfig, model, workDir, rawArgs string, danger, isResume, jsonOut bool, sessionID string) []string {
 	var cmdArgs []string
 	if adapter.ExecSubcommand != "" {
 		cmdArgs = append(cmdArgs, adapter.ExecSubcommand)
 	}
 
+	_, hasExplicitSession, hasExplicitResume, hasExplicitContinue := extractExplicitSessionFlag(rawArgs, adapter)
+
 	if isResume {
-		if adapter.ContinueFlag != "" {
+		switch {
+		case hasExplicitResume || hasExplicitContinue:
+			// raw-args 已自行指定 --resume / -r / -c，避免重複注入衝突旗標
+		case sessionID != "" && adapter.ResumeFlag != "":
+			cmdArgs = append(cmdArgs, adapter.ResumeFlag, sessionID)
+		case adapter.ContinueFlag != "":
 			cmdArgs = append(cmdArgs, strings.Fields(adapter.ContinueFlag)...)
-		} else if adapter.ResumeSubcommand != "" {
+		case adapter.ResumeSubcommand != "":
 			cmdArgs = append(cmdArgs, adapter.ResumeSubcommand, "--last")
 		}
+	} else if sessionID != "" && adapter.SessionIDFlag != "" && !hasExplicitSession && !hasExplicitResume && !hasExplicitContinue {
+		cmdArgs = append(cmdArgs, adapter.SessionIDFlag, sessionID)
 	}
 
 	if needsSkipGitCheck(adapter, workDir, rawArgs) {
@@ -801,7 +893,11 @@ func resolveBinaryPath(binary string) string {
 }
 
 func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool) {
-	exitCode, err := executeAgent(taskTag, target, model, workDir, promptText, rawArgs, timeoutSec, danger, force, isResume, jsonOut, os.Stdout, os.Stderr)
+	runAgentWithSession(taskTag, target, model, workDir, promptText, rawArgs, timeoutSec, danger, force, isResume, jsonOut, "")
+}
+
+func runAgentWithSession(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool, resumeSessionID string) {
+	exitCode, err := executeAgentWithSession(taskTag, target, model, workDir, promptText, rawArgs, timeoutSec, danger, force, isResume, jsonOut, resumeSessionID, os.Stdout, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
@@ -811,6 +907,10 @@ func runAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeo
 }
 
 func executeAgent(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool, stdout, stderr io.Writer) (int, error) {
+	return executeAgentWithSession(taskTag, target, model, workDir, promptText, rawArgs, timeoutSec, danger, force, isResume, jsonOut, "", stdout, stderr)
+}
+
+func executeAgentWithSession(taskTag, target, model, workDir, promptText, rawArgs string, timeoutSec int, danger, force, isResume, jsonOut bool, resumeSessionID string, stdout, stderr io.Writer) (int, error) {
 	adapters, err := loadAdapters()
 	if err != nil {
 		return 1, fmt.Errorf("Error: %w", err)
@@ -834,6 +934,18 @@ func executeAgent(taskTag, target, model, workDir, promptText, rawArgs string, t
 		taskTag = fmt.Sprintf("%s-%s", base, time.Now().Format("150405"))
 	}
 
+	sessionID := strings.TrimSpace(resumeSessionID)
+	explicitID, hasExplicitSession, hasExplicitResume, hasExplicitContinue := extractExplicitSessionFlag(rawArgs, adapter)
+	if explicitID != "" {
+		sessionID = explicitID
+	} else if !isResume && sessionID == "" && adapter.SessionIDFlag != "" && !hasExplicitSession && !hasExplicitResume && !hasExplicitContinue {
+		generated, genErr := newUUIDv4()
+		if genErr != nil {
+			return 1, fmt.Errorf("Error: failed to generate session UUID: %w", genErr)
+		}
+		sessionID = generated
+	}
+
 	runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
 	var recordMu sync.Mutex
 	taskRecord := &TaskRun{
@@ -841,6 +953,7 @@ func executeAgent(taskTag, target, model, workDir, promptText, rawArgs string, t
 		Tag:       taskTag,
 		Target:    target,
 		Model:     model,
+		SessionID: sessionID,
 		Cwd:       workDir,
 		Prompt:    promptText,
 		StartTime: time.Now(),
@@ -849,7 +962,7 @@ func executeAgent(taskTag, target, model, workDir, promptText, rawArgs string, t
 	}
 
 	// 組裝命令與參數
-	cmdArgs := buildCommandArgs(adapter, model, workDir, rawArgs, danger, isResume, jsonOut)
+	cmdArgs := buildCommandArgsWithSession(adapter, model, workDir, rawArgs, danger, isResume, jsonOut, sessionID)
 
 	ctx, cancel := makeRunContext(context.Background(), timeoutSec)
 	defer cancel()
