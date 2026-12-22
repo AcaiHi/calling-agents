@@ -56,5 +56,17 @@
     "expected_behavior": [
       "calling-agents is not loaded; waking-agents is used instead"
     ]
+  },
+  {
+    "skills": [
+      "calling-agents"
+    ],
+    "query": "請在同一個專案目錄用 claude（高推理模型畫兩張大架構圖）同時並行啟動兩個任務 fig-a 和 fig-b；若其中 fig-a 之後意外逾時中斷，我要接回原本 fig-a 的對話脈絡繼續畫完，不要撞進 fig-b。",
+    "files": [],
+    "gap_without_skill": "Without per-tag session UUID binding and upfront -timeout 0 guidance, both tasks hit the 600s default timeout and `resume -tag fig-a` invokes `-c`, colliding onto fig-b's newer session in the same cwd.",
+    "expected_behavior": [
+      "Launches both tasks with `-force`, distinct `-tag fig-a` / `-tag fig-b`, and recommends or sets `-timeout 0` upfront for long high-reasoning tasks",
+      "Explains or relies on per-tag bound `session_id` UUID so `call-agent resume -tag fig-a` translates to `--resume <uuid_a>` instead of `-c` (avoiding collision with `fig-b`), and notes legacy records without `session_id` fall back to `-c` with a warning"
+    ]
   }
 ]

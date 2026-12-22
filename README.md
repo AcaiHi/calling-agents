@@ -86,7 +86,7 @@ BenchmarkCombinePromptAndStdin_64KB-28       166461        8011 ns/op   8313.47 
 ## 該叫哪一個引擎
 
 - **Antigravity (`agy`)**：適合大批量非同步任務、結構化 JSON Schema 輸出（`--json-schema`）或成本分流；配額耗盡時會回傳退出碼 `3` 與結構化 `AGY_ERROR` 供上層決策。
-- **Claude Code (`claude`)**：適合深度程式碼審查、跨檔重構與對抗式測試；用 `claude -p` 呼叫的實例屬於主對話，在訂閱方案下快取存活時間預設為 1 小時（高於 subagent 預設的 5 分鐘），且不動到全域 subagent 費率設定。
+- **Claude Code (`claude`)**：適合深度程式碼審查、跨檔重構與對抗式測試；用 `claude -p` 呼叫的實例屬於主對話，在訂閱方案下快取存活時間預設為 1 小時（高於 subagent 預設的 5 分鐘），且不動到全域 subagent 費率設定。每次啟動自動綁定獨立 `session_id` UUID，`resume -tag` 會轉譯為 `--resume <uuid>` 避免同目錄並行 `-c` 串台。
 - **OpenAI Codex (`codex`)**：適合取得異質模型的獨立第二意見與程式碼審查；非 Git 目錄自動補上 `--skip-git-repo-check`，`resume` 自動轉譯為 `codex exec resume --last`。
 
 ---
@@ -176,9 +176,9 @@ git clone https://github.com/AcaiHi/calling-agents.git ~/.claude/skills/calling-
 cd ~/.claude/skills/calling-agents/src
 
 # 編譯並安裝至 $(go env GOPATH)/bin（請確認該目錄已加入 PATH）
-go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)/bin/call-agent" .
+go build -ldflags "-s -w -X main.version=v1.3.0" -o "$(go env GOPATH)/bin/call-agent" .
 # Windows PowerShell：
-# go build -ldflags "-s -w -X main.version=v1.2.1" -o "$(go env GOPATH)\bin\call-agent.exe" .
+# go build -ldflags "-s -w -X main.version=v1.3.0" -o "$(go env GOPATH)\bin\call-agent.exe" .
 ```
 
 同時確認本機已安裝並登入你想調度的目標 CLI（`claude`、`agy` 或 `codex`），開啟新對話後直接說「問問 claude，這個設計有什麼盲點」即可開始使用。

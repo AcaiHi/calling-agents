@@ -26,8 +26,10 @@
 - **工作區綁定特性**：Antigravity 的對話與工作目錄關聯。跨目錄接續時透過 `-cwd <path>` 切換至目標目錄即可。
 
 ### Claude Code (`claude`)
-- 原生支援跨目錄的全域 Session ID：`claude --resume <session-id> -p "接續處理此問題"`。
-- 未指定 session-id 時，`-c`（`--continue`）會自動接續目前專案最新的對話。
+- **依標籤綁定專屬 Session UUID**：`adapters.json` 宣告 `"session_id_flag": "--session-id"` 後，`call-agent` 啟動新的 `claude` 任務時會自動產生 RFC 4122 v4 UUID、帶入 `--session-id <uuid>` 並存入任務註冊表 `session_id` 欄位。
+- **精確斷點續跑（避免同目錄並行串台）**：執行 `call-agent resume -tag <tag>` 時，若紀錄內含 `session_id`，核心會優先轉譯為 `--resume <session_id>`（並於新紀錄延續同一個 `session_id` 支援連續多次續跑），不再誤用泛用的 `-c` 撞進同目錄另一筆並行任務。
+- **顯式覆寫與舊紀錄回退**：若 `-raw-args` 已自行帶入 `--session-id`、`--resume`/`-r` 或 `-c`/`--continue`，核心不會重複注入衝突旗標，並會記錄顯式傳入的 ID；僅針對升級前無 `session_id` 的舊紀錄（或手動傳 `-c`）回退 `-c` 並於 stderr 提醒（舊任務如需精確接續，可用另行安裝的 `parsing-sessions` CLI `parse-session scan --engine claude --limit 5` 查出 UUID 後，執行 `claude -p --resume <uuid> "接續處理此問題"` 或 `call-agent -target claude -cwd "<dir>" -timeout 0 -raw-args "--resume <uuid>" -prompt "接續處理此問題"`，同目錄仍有並行任務時加 `-force`）。
+- 高推理深度或大型繪圖任務建議於啟動時即指定 `-timeout 0`，避免在預設 `600` 秒門檻中斷。
 
 ### OpenAI Codex (`codex`)
 - 使用 `call-agent resume -tag <tag>` 或 `-c` 時，核心會自動組裝 `codex exec resume --last`，接續該工作目錄最近一次 Codex 執行脈絡。
